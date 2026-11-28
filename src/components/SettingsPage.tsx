@@ -1,3 +1,4 @@
+import LocalAccessibility from "./LocalAccessibility";
 import { useRegistryVersion } from "../hooks/useRegistryVersion";
 import WhisperIdleSettings from "./settings/WhisperIdleSettings";
 import { version as upstreamVersion } from "../../upstream.json";
@@ -2186,6 +2187,10 @@ export default function SettingsPage({
 
   const renderSectionContent = () => {
     switch (activeSection) {
+      case "liveCaptions":
+        return <LocalAccessibility key="captions" mode="captions" settingsOnly />;
+      case "readAloud":
+        return <LocalAccessibility key="speech" mode="speech" settingsOnly />;
       case "toneStyle":
         return (
           <ToneStyleSection

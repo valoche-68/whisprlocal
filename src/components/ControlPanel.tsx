@@ -122,6 +122,7 @@ const PersonalNotesView = React.lazy(() => import("./notes/PersonalNotesView"));
 const InsightsView = React.lazy(() => import("./InsightsView"));
 const DictionaryView = React.lazy(() => import("./DictionaryView"));
 const UploadAudioView = React.lazy(() => import("./notes/UploadAudioView"));
+const LocalAccessibility = React.lazy(() => import("./LocalAccessibility"));
 const IntegrationsView = React.lazy(() => import("./IntegrationsView"));
 const ChatView = React.lazy(() => import("./chat/ChatView"));
 const CommandSearch = React.lazy(() => import("./CommandSearch"));
@@ -1269,6 +1270,18 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                     onStartSkillChat={agentAllowedByPolicy ? startSkillChat : undefined}
                     openSkillRequest={openSkillRequest}
                     onOpenSkillRequestHandled={handleOpenSkillRequestHandled}
+                  />
+                </Suspense>
+              )}
+              {(activeView === "liveCaptions" || activeView === "readAloud") && (
+                <Suspense fallback={null}>
+                  <LocalAccessibility
+                    key={activeView}
+                    mode={activeView === "liveCaptions" ? "captions" : "speech"}
+                    onOpenSettings={() => {
+                      setSettingsSection(activeView);
+                      setShowSettings(true);
+                    }}
                   />
                 </Suspense>
               )}

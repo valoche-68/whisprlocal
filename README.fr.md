@@ -71,6 +71,14 @@ L’API expose les notes, dossiers, dictionnaire, extraits, historique et transc
 
 L’écran Intégrations fournit la configuration MCP stdio à copier, avec le chemin absolu de votre exécutable. Les modifications d’un client MCP affectent les mêmes données locales : configurez les confirmations dans ce client. Si WhisprLocal est fermé, la CLI et le MCP affichent une erreur explicite.
 
+## Sous-titres et lecture à voix haute
+
+**Sous-titres**, sous Intégrations, transcrit la sortie audio par défaut. Le réglage permet aussi de choisir une sortie précise. La fenêtre affiche le texte par segments audio de quatre secondes. Pour sous-titrer de l’anglais en français, sélectionne ces deux langues et télécharge Whisper Turbo et Qwen3 1.7B. La traduction fonctionne dans les deux sens.
+
+**Lecture à voix haute** lit le texte collé ou la sélection courante via le raccourci configurable **Ctrl+Shift+F9**. La sélection doit être accessible via AT-SPI ou la sélection primaire de Linux. Choisis une voix Piper dans la langue de lecture. Installe la commande facultative [Piper TTS](https://github.com/OHF-Voice/piper1-gpl), par exemple avec `pipx install piper-tts`, puis sélectionne son exécutable dans les réglages. Certaines distributions utilisent aussi le nom Piper pour un utilitaire de souris.
+
+Télécharge les modèles dans les réglages ou importe un fichier Whisper `.bin`, un traducteur `.gguf` ou une voix Piper `.onnx` accompagnée de son `.onnx.json`. Les traitements sont locaux. Whisper et le traducteur se déchargent après cinq secondes d’inactivité pour ces fonctions. Piper s’arrête après la synthèse.
+
 ## Confidentialité
 
 Aucun client de compte, synchroniseur officiel, émetteur de télémétrie ou envoi de diagnostics. Les statistiques restent dans SQLite. Les sessions Electron et les requêtes HTTP/fetch de Node bloquent les domaines web officiels et les destinations non configurées.

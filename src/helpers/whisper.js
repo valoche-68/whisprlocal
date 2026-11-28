@@ -126,14 +126,14 @@ function shouldRewarmOnWake({
 // Emits "gpu-status-changed" when a wake re-warm or its retry has tried a GPU
 // that failed this session again, so the GPU cards re-read (ipcHandlers).
 class WhisperManager extends EventEmitter {
-  constructor() {
+  constructor(options) {
     super();
     this.cachedFFmpegPath = null;
     this.currentDownloadProcess = null;
     this.ffmpegAvailabilityCache = { result: null, expiresAt: 0 };
     this.isInitialized = false;
     // Server manager for HTTP-based transcription
-    this.serverManager = new WhisperServerManager();
+    this.serverManager = new WhisperServerManager(options);
     this.currentServerModel = null;
     this.cachedVadModelPath = undefined;
     // A count, not a flag: dictations, uploads and retries can overlap

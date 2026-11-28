@@ -60,6 +60,8 @@ const registerListener = (channel, handlerFactory) => {
 };
 
 contextBridge.exposeInMainWorld("electronAPI", {
+  accessibilityAction: (action, ...args) => ipcRenderer.invoke("accessibility-action", action, ...args),
+  onAccessibilityStatus: registerListener("accessibility-status", (callback) => (_event, ...args) => callback(...args)),
   initialModelRegistrySnapshot: ipcRenderer.sendSync("model-registry-initial"),
   getModelRegistry: () => ipcRenderer.invoke("get-model-registry"),
   onModelRegistryUpdated: registerListener(

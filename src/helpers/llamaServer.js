@@ -108,7 +108,9 @@ function buildResponseError(statusCode, body) {
 }
 
 class LlamaServerManager {
-  constructor() {
+  constructor({ sidecarName = "llama", idleTimeoutMs = IDLE_TIMEOUT_MS } = {}) {
+    this.sidecarName = sidecarName;
+    this.idleTimeoutMs = idleTimeoutMs;
     this.keepResident = false;
     this.dictationModelPath = null;
     this.process = null;
@@ -348,7 +350,7 @@ class LlamaServerManager {
     }
 
     request.preemption = dictationPrewarm ? new AbortController() : null;
-    const startupSignal = request.preemption?.signal;
+    const startupSignal = request.preemption?.signal ?? (options.abortStartup ? signal : undefined);
     // A route change or cancelled take releases only an unclaimed startup.
     // A matching foreground request clears preemption when it joins above.
     const cancelUnclaimedStart = () => request.preemption?.abort(cancelledError());
@@ -649,7 +651,7 @@ class LlamaServerManager {
         detached: process.platform !== "win32",
       });
       this.process = child;
-      sidecarPidFile.write("llama", child.pid);
+      sidecarPidFile.write(this.sidecarName, child.pid);
 
       let stderrBuffer = "";
       let exitCode = null;
@@ -691,7 +693,7 @@ class LlamaServerManager {
         this.ready = false;
         this.process = null;
         this.stopHealthCheck();
-        sidecarPidFile.clear("llama");
+        sidecarPidFile.clear(this.sidecarName);
       });
 
       const getProcessInfo = () => ({ stderr: stderrBuffer, exitCode, exitSignal });
@@ -881,11 +883,11 @@ class LlamaServerManager {
         return;
       }
       debugLogger.info("llama-server idle timeout reached, stopping to free VRAM", {
-        timeoutMs: IDLE_TIMEOUT_MS,
+        timeoutMs: this.idleTimeoutMs,
         model: this.modelPath ? path.basename(this.modelPath) : null,
       });
       this.stop();
-    }, IDLE_TIMEOUT_MS);
+    }, this.idleTimeoutMs);
     // Freeing an idle server is housekeeping; it must never hold the process open.
     timer.unref();
     this.idleTimer = timer;
@@ -1062,6 +1064,7 @@ class LlamaServerManager {
           port: this.port,
           path: "/v1/chat/completions",
           method: "POST",
+          signal: options.signal,
           headers: {
             "Content-Type": "application/json",
             "Content-Length": Buffer.byteLength(body),
@@ -1142,7 +1145,7 @@ class LlamaServerManager {
       req.end();
     }).finally(() => {
       if (this.activeRequest === req) this.activeRequest = null;
-      this.resetIdleTimer();
+      if (this.ready && this.process) this.resetIdleTimer();
     });
   }
 

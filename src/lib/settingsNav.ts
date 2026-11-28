@@ -15,6 +15,8 @@ export type SettingsSectionType =
   | "workspacePeople"
   | "workspaceTeamspaces"
   | "workspaceDeveloper"
+  | "liveCaptions"
+  | "readAloud"
   | "speechToText"
   | "llms"
   | "privacyData"

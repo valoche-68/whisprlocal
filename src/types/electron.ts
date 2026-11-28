@@ -1788,7 +1788,7 @@ export interface ReferralItem {
 declare global {
   interface Window {
     commitHeldSpaceDeletes?: () => Promise<void>;
-    electronAPI: {
+    electronAPI: import("../components/LocalAccessibility").AccessibilityAPI & {
       // Basic window operations
       setOnboardingWindowMode?: (
         mode: "compact" | "expanded" | "local-setup" | "restore"

@@ -1712,6 +1712,14 @@
       "system": "System"
     },
     "sections": {
+      "liveCaptions": {
+        "label": "Live captions",
+        "description": "Caption the audio playing on your computer."
+      },
+      "readAloud": {
+        "label": "Read aloud",
+        "description": "Read selected or pasted text using a local voice."
+      },
       "account": {
         "description": "Profile & sign in",
         "label": "Profile"
@@ -7168,5 +7176,52 @@
     "apiSecurity": "The bridge listens on 127.0.0.1 only. Its technical token is stored privately in ~/.whisprlocal/cli-bridge.json (mode 600). The bundled CLI and MCP read it automatically.",
     "localOperations": "Available: notes, folders, dictionary, snippets, transcription history and local audio-file transcription. Changes made by an MCP client affect your local data.",
     "serverToken": "Server token (optional)"
+  },
+  "accessibility": {
+    "audioOutput": "System audio output",
+    "defaultOutput": "Default audio output",
+    "captions": "Live captions",
+    "speech": "Read aloud",
+    "captionsDescription": "Caption the audio playing on your computer.",
+    "speechDescription": "Read selected or pasted text using a local voice.",
+    "waiting": "Listening to system audio…",
+    "enableCaptions": "Allow live captions",
+    "enableSpeech": "Enable reading and its shortcut",
+    "inputLanguage": "Source language",
+    "outputLanguage": "Output language",
+    "auto": "Automatic",
+    "original": "Original language",
+    "french": "French",
+    "english": "English",
+    "recognition": "Whisper model",
+    "translator": "Translation model",
+    "voice": "Voice",
+    "notInstalled": "Not downloaded",
+    "download": "Download",
+    "downloading": "Downloading model…",
+    "working": "Working…",
+    "import_recognition": "Import a .bin file",
+    "import_translation": "Import a .gguf file",
+    "import_voice": "Import a .onnx voice and its adjacent .onnx.json",
+    "shortcut": "Global shortcut",
+    "save": "Save",
+    "engineReady": "Piper TTS is available.",
+    "engineMissing": "Install Piper TTS, then choose its executable.",
+    "chooseEngine": "Choose Piper TTS",
+    "settings": "Settings",
+    "stopCaptions": "Stop captions",
+    "startCaptions": "Start captions",
+    "enableFirst": "Enable this feature in Settings.",
+    "selectHint": "Select text in another app and press {{shortcut}}.",
+    "text": "Text to read",
+    "stopSpeech": "Stop reading",
+    "read": "Read aloud",
+    "status": {
+      "idle": "Ready",
+      "active": "Listening to system audio…",
+      "starting": "Starting…",
+      "playing": "Reading aloud…",
+      "error": "Stopped"
+    }
   }
 }

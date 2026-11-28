@@ -1962,3 +1962,8 @@ a:hover {
   border-radius: 8px;
   background-color: var(--color-border);
 }
+
+:root:has(.live-caption-surface),
+body:has(.live-caption-surface) {
+  background: transparent;
+}

@@ -615,6 +615,18 @@ async function startApp() {
   // failure before the whisper pre-warm below resolves its GPU backend.
   resetWhisperGpuFailureOnUpgrade(environmentManager);
   registerSidecars();
+  if (process.platform === "linux") {
+    try {
+      const disposeAccessibility = await require("./src/local/accessibility.cjs").installAccessibility({
+        windowManager, selectionManager, whisperManager, cuda: whisperCudaManager, vulkan: whisperVulkanManager,
+        livePolicy: () => ipcHandlers.effectivePolicyManager.getCurrent(),
+      });
+      sidecarRegistry.register("accessibility", disposeAccessibility);
+    } catch (error) {
+      console.error("Local accessibility initialization failed:", error.message);
+    }
+  }
+
 
   ipcMain.on("whisprlocal-read-migration", (event) => {
     try {

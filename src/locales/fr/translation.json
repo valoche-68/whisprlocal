@@ -1712,6 +1712,14 @@
       "system": "Système"
     },
     "sections": {
+      "liveCaptions": {
+        "label": "Sous-titres",
+        "description": "Sous-titre le son diffusé par ton ordinateur."
+      },
+      "readAloud": {
+        "label": "Lecture à voix haute",
+        "description": "Lis à voix haute un texte sélectionné ou collé avec une voix locale."
+      },
       "account": {
         "description": "Profil & connexion",
         "label": "Profil"
@@ -7196,5 +7204,52 @@
     "apiSecurity": "Le pont écoute uniquement sur 127.0.0.1. Son jeton technique est conservé dans un fichier privé : ~/.whisprlocal/cli-bridge.json (mode 600). La CLI et le MCP intégrés le lisent automatiquement.",
     "localOperations": "Opérations disponibles : notes, dossiers, dictionnaire, extraits, historique et transcription locale de fichiers audio. Les modifications d’un client MCP affectent vos données locales.",
     "serverToken": "Jeton du serveur (facultatif)"
+  },
+  "accessibility": {
+    "audioOutput": "Sortie audio du PC",
+    "defaultOutput": "Sortie audio par défaut",
+    "captions": "Sous-titres",
+    "speech": "Lecture à voix haute",
+    "captionsDescription": "Sous-titre le son diffusé par ton ordinateur.",
+    "speechDescription": "Lis à voix haute un texte sélectionné ou collé avec une voix locale.",
+    "waiting": "Écoute du son du PC…",
+    "enableCaptions": "Autoriser les sous-titres",
+    "enableSpeech": "Activer la lecture et son raccourci",
+    "inputLanguage": "Langue source",
+    "outputLanguage": "Langue de sortie",
+    "auto": "Automatique",
+    "original": "Langue d’origine",
+    "french": "Français",
+    "english": "Anglais",
+    "recognition": "Modèle Whisper",
+    "translator": "Modèle de traduction",
+    "voice": "Voix",
+    "notInstalled": "À télécharger",
+    "download": "Télécharger",
+    "downloading": "Téléchargement du modèle…",
+    "working": "Opération en cours…",
+    "import_recognition": "Importer un fichier .bin",
+    "import_translation": "Importer un fichier .gguf",
+    "import_voice": "Importer une voix .onnx et son fichier .onnx.json associé",
+    "shortcut": "Raccourci global",
+    "save": "Enregistrer",
+    "engineReady": "Le moteur Piper TTS est disponible.",
+    "engineMissing": "Installe le moteur de synthèse Piper TTS, puis sélectionne son exécutable.",
+    "chooseEngine": "Choisir Piper TTS",
+    "settings": "Paramètres",
+    "stopCaptions": "Arrêter les sous-titres",
+    "startCaptions": "Démarrer les sous-titres",
+    "enableFirst": "Active cette fonction dans les paramètres.",
+    "selectHint": "Sélectionne du texte dans une autre application et utilise {{shortcut}}.",
+    "text": "Texte à lire",
+    "stopSpeech": "Arrêter la lecture",
+    "read": "Lire à voix haute",
+    "status": {
+      "idle": "Prêt",
+      "active": "Écoute du son du PC…",
+      "starting": "Démarrage…",
+      "playing": "Lecture en cours…",
+      "error": "Arrêté"
+    }
   }
 }

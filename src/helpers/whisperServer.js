@@ -304,8 +304,9 @@ function shouldRetryAfterServerReplaced({
 }
 
 class WhisperServerManager extends EventEmitter {
-  constructor() {
+  constructor({ sidecarName = "whisper" } = {}) {
     super();
+    this.sidecarName = sidecarName;
     this.process = null;
     this.hostname = "127.0.0.1";
     this.port = null;
@@ -630,7 +631,11 @@ class WhisperServerManager extends EventEmitter {
     if (!serverBinary) throw new Error("whisper-server binary not found");
     if (!fs.existsSync(modelPath)) throw new Error(`Model file not found: ${modelPath}`);
 
-    this.port = await this.findAvailablePort();
+    const port = await this.findAvailablePort();
+    if (this._stopRequested) {
+      throw Object.assign(new Error("whisper-server startup interrupted by stop"), { isStopped: true });
+    }
+    this.port = port;
     this.modelPath = modelPath;
     this.useCuda = usingCuda;
     this.useVulkan = usingVulkan;
@@ -719,7 +724,7 @@ class WhisperServerManager extends EventEmitter {
       cwd: serverBinaryDir,
       detached: process.platform !== "win32",
     });
-    sidecarPidFile.write("whisper", this.process.pid);
+    sidecarPidFile.write(this.sidecarName, this.process.pid);
 
     let stderrBuffer = "";
     let exitCode = null;
@@ -749,7 +754,7 @@ class WhisperServerManager extends EventEmitter {
       this.process = null;
       this.activeGpuBackend = null;
       this.stopHealthCheck();
-      sidecarPidFile.clear("whisper");
+      sidecarPidFile.clear(this.sidecarName);
     });
 
     const startupTimeoutMs = usingVulkan ? VULKAN_STARTUP_TIMEOUT_MS : STARTUP_TIMEOUT_MS;
@@ -774,7 +779,10 @@ class WhisperServerManager extends EventEmitter {
       this.activeGpuBackend = activeBackend;
     } catch (err) {
       // An intentional stop() during startup is not a GPU/thread failure
-      if (err.isStopped) throw err;
+      if (err.isStopped) {
+        if (this.process) await this.stop();
+        throw err;
+      }
       if (usingCuda || usingVulkan) {
         // A GPU server can exit early, die during model load, hang, or come up
         // without its GPU. stop() reaps it before trying the next available
@@ -1193,7 +1201,6 @@ class WhisperServerManager extends EventEmitter {
               statusCode: res.statusCode,
               elapsed: Date.now() - startTime,
               responseLength: data.length,
-              responsePreview: data.slice(0, 500),
             });
 
             if (res.statusCode !== 200) {

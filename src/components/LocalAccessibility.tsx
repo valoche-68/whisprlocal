@@ -1,0 +1,449 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import { Button } from "./ui/button";
+import { SettingsPanel, SettingsPanelRow } from "./ui/SettingsSection";
+import { Textarea } from "./ui/textarea";
+
+type LocalStatus = {
+  captions: string;
+  speech: string;
+  lines: string[];
+  captionError: string;
+  speechError: string;
+};
+
+type Preferences = {
+  captionsEnabled: boolean;
+  speechEnabled: boolean;
+  recognition: string;
+  audioOutput: string;
+  translator: string;
+  voice: string;
+  captionSource: string;
+  captionTarget: string;
+  speechSource: string;
+  speechTarget: string;
+  shortcut: string;
+};
+
+type Snapshot = { settings: Preferences; state: LocalStatus; shortcutAvailable: boolean };
+type Model = { id: string; label: string; installed: boolean; attribution?: string };
+type ModelLists = {
+  recognition: Model[];
+  translation: Model[];
+  voices: Model[];
+  audioOutputs: string[];
+  engine: { installed: boolean };
+};
+
+type Surface = "captions" | "speech";
+
+export type AccessibilityAPI = {
+  accessibilityAction?: (
+    action: string,
+    ...args: unknown[]
+  ) => Promise<{ data?: unknown; error?: string }>;
+  onAccessibilityStatus?: (
+    callback: (status: LocalStatus, settings: Preferences, shortcutAvailable: boolean) => void
+  ) => () => void;
+};
+
+async function request<T>(action: string, ...args: unknown[]): Promise<T> {
+  const response = await window.electronAPI?.accessibilityAction?.(action, ...args);
+  if (!response) throw new Error("Local accessibility is unavailable.");
+  if (response.error) throw new Error(response.error);
+  return response.data as T;
+}
+
+const inputClass =
+  "min-h-9 w-full rounded-md border border-border bg-background px-2.5 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50";
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <label className="grid gap-1.5 text-sm font-medium">
+      {label}
+      {children}
+    </label>
+  );
+}
+
+export function LiveCaptionOverlay() {
+  const { t } = useTranslation();
+  const [status, setStatus] = useState<LocalStatus>();
+  useEffect(() => {
+    const remove = window.electronAPI?.onAccessibilityStatus?.(setStatus);
+    let active = true;
+    void request<Snapshot>("get")
+      .then((data) => {
+        if (active) setStatus((current) => current ?? data.state);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      remove?.();
+    };
+  }, []);
+
+  if (status?.captions === "idle") return null;
+  return (
+    <div className="live-caption-surface fixed inset-0 flex items-end justify-center p-2">
+      <div
+        aria-live="polite"
+        className="max-h-full w-full overflow-hidden rounded-xl bg-neutral-950/90 px-5 py-3 text-center text-lg leading-snug text-white shadow-lg"
+      >
+        {status?.lines.length
+          ? status.lines.map((line, i) => (
+              <div className="line-clamp-2 break-words" key={i}>
+                {line}
+              </div>
+            ))
+          : t("accessibility.waiting")}
+      </div>
+    </div>
+  );
+}
+
+export default function LocalAccessibility({
+  mode,
+  settingsOnly = false,
+  onOpenSettings,
+}: {
+  mode: Surface;
+  settingsOnly?: boolean;
+  onOpenSettings?: () => void;
+}) {
+  const { t } = useTranslation();
+  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [modelLists, setModels] = useState<ModelLists>();
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState("");
+  const [text, setText] = useState("");
+  const [shortcut, setShortcut] = useState("");
+  const captions = mode === "captions";
+
+  useEffect(() => {
+    let active = true;
+    const remove = window.electronAPI?.onAccessibilityStatus?.(
+      (state, settings, shortcutAvailable) => {
+        if (active) setSnapshot({ state, settings, shortcutAvailable });
+      }
+    );
+    request<Snapshot>("get")
+      .then((data) => {
+        if (!active) return;
+        setSnapshot(data);
+        setShortcut(data.settings.shortcut);
+      })
+      .catch((reason) => {
+        if (active) setError(reason.message);
+      });
+    if (settingsOnly) {
+      request<ModelLists>("models")
+        .then((data) => {
+          if (active) setModels(data);
+        })
+        .catch((reason) => {
+          if (active) setError(reason.message);
+        });
+    }
+    return () => {
+      active = false;
+      remove?.();
+    };
+  }, [settingsOnly]);
+
+  async function perform(task: string, action: () => Promise<unknown>) {
+    setPending(task);
+    setError("");
+    try {
+      await action();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setPending("");
+    }
+  }
+
+  function save<K extends keyof Preferences>(key: K, value: Preferences[K]) {
+    return perform("save", async () => {
+      const settings = await request<Preferences>("save", { [key]: value });
+      setSnapshot((current) => current && { ...current, settings });
+    });
+  }
+
+  function runModel(kind: string, action: string, id: string) {
+    void perform(`${action}-${kind}`, async () => {
+      await request("model", kind, action, id);
+      setModels(await request<ModelLists>("models"));
+    });
+  }
+
+  if (!snapshot)
+    return (
+      <p role={error ? "alert" : "status"} className="p-4 text-sm">
+        {error || t("common.loading")}
+      </p>
+    );
+  const { settings, state } = snapshot;
+  const enabled = captions ? settings.captionsEnabled : settings.speechEnabled;
+  const running = captions
+    ? ["starting", "active"].includes(state.captions)
+    : ["starting", "playing"].includes(state.speech);
+  const status = captions ? state.captions : state.speech;
+  const displayError = error || (captions ? state.captionError : state.speechError);
+
+  function languageSelect(
+    key: "captionSource" | "captionTarget" | "speechSource" | "speechTarget",
+    source: boolean
+  ) {
+    return (
+      <Field label={t(source ? "accessibility.inputLanguage" : "accessibility.outputLanguage")}>
+        <select
+          className={inputClass}
+          disabled={!!pending}
+          value={settings[key]}
+          onChange={(event) => void save(key, event.target.value)}
+        >
+          <option value={source ? "auto" : "original"}>
+            {t(source ? "accessibility.auto" : "accessibility.original")}
+          </option>
+          <option value="fr">{t("accessibility.french")}</option>
+          <option value="en">{t("accessibility.english")}</option>
+        </select>
+      </Field>
+    );
+  }
+
+  function modelSelect(key: "recognition" | "translator" | "voice", kind: string, models: Model[]) {
+    const selected = models.find(({ id }) => id === settings[key]);
+    return (
+      <SettingsPanelRow>
+        <div className="grid gap-2">
+          <Field label={t(`accessibility.${key}`)}>
+            <select
+              className={inputClass}
+              value={settings[key]}
+              disabled={!!pending}
+              onChange={(event) => void save(key, event.target.value)}
+            >
+              {!selected && <option value={settings[key]}>{settings[key]}</option>}
+              {models.map(({ id, label, installed }) => (
+                <option key={id} value={id}>
+                  {label}
+                  {installed ? "" : ` · ${t("accessibility.notInstalled")}`}
+                </option>
+              ))}
+            </select>
+          </Field>
+          {selected?.attribution && (
+            <p className="text-xs text-muted-foreground">{selected.attribution}</p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {selected && !selected.installed && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!!pending}
+                onClick={() => runModel(kind, "download", selected.id)}
+              >
+                {t("accessibility.download")}
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!!pending}
+              onClick={() => runModel(kind, "import", settings[key])}
+            >
+              {t(`accessibility.import_${kind}`)}
+            </Button>
+          </div>
+        </div>
+      </SettingsPanelRow>
+    );
+  }
+
+  return (
+    <section
+      className={settingsOnly ? "space-y-4" : "mx-auto w-full max-w-2xl space-y-5 px-6 py-5"}
+    >
+      <div>
+        <h2 className="text-lg font-semibold text-foreground">{t(`accessibility.${mode}`)}</h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {t(`accessibility.${mode}Description`)}
+        </p>
+      </div>
+      {displayError && (
+        <p
+          role="alert"
+          className="rounded-md border border-destructive/35 px-3 py-2 text-sm text-destructive"
+        >
+          {displayError}
+        </p>
+      )}
+      {pending && !["start", "stop", "read"].includes(pending) && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {t(
+            pending.startsWith("download") ? "accessibility.downloading" : "accessibility.working"
+          )}
+        </p>
+      )}
+      {settingsOnly ? (
+        <>
+          <SettingsPanel>
+            <SettingsPanelRow>
+              <label className="flex cursor-pointer items-center gap-3 text-sm">
+                <input
+                  type="checkbox"
+                  className="size-4 accent-primary"
+                  checked={enabled}
+                  disabled={!!pending}
+                  onChange={(event) =>
+                    void save(captions ? "captionsEnabled" : "speechEnabled", event.target.checked)
+                  }
+                />
+                {t(captions ? "accessibility.enableCaptions" : "accessibility.enableSpeech")}
+              </label>
+            </SettingsPanelRow>
+            <SettingsPanelRow className="grid gap-3 sm:grid-cols-2">
+              {languageSelect(captions ? "captionSource" : "speechSource", true)}
+              {languageSelect(captions ? "captionTarget" : "speechTarget", false)}
+            </SettingsPanelRow>
+            {captions && (
+              <SettingsPanelRow>
+                <Field label={t("accessibility.audioOutput")}>
+                  <select
+                    className={inputClass}
+                    value={settings.audioOutput}
+                    disabled={!!pending}
+                    onChange={(event) => void save("audioOutput", event.target.value)}
+                  >
+                    <option value="">{t("accessibility.defaultOutput")}</option>
+                    {settings.audioOutput &&
+                      !modelLists?.audioOutputs.includes(settings.audioOutput) && (
+                        <option value={settings.audioOutput}>{settings.audioOutput}</option>
+                      )}
+                    {modelLists?.audioOutputs.map((name) => (
+                      <option key={name} value={name}>
+                        {name.replace(/\.monitor$/, "")}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              </SettingsPanelRow>
+            )}
+            {captions && modelSelect("recognition", "recognition", modelLists?.recognition ?? [])}
+            {modelSelect("translator", "translation", modelLists?.translation ?? [])}
+            {!captions && modelSelect("voice", "voice", modelLists?.voices ?? [])}
+            {!captions && (
+              <SettingsPanelRow>
+                <Field label={t("accessibility.shortcut")}>
+                  <div className="flex items-center gap-2">
+                    <input
+                      value={shortcut}
+                      onChange={(event) => setShortcut(event.target.value)}
+                      className={inputClass}
+                      spellCheck={false}
+                    />
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!!pending || shortcut === settings.shortcut}
+                      onClick={() => void save("shortcut", shortcut)}
+                    >
+                      {t("accessibility.save")}
+                    </Button>
+                  </div>
+                </Field>
+              </SettingsPanelRow>
+            )}
+          </SettingsPanel>
+          {!captions && (
+            <SettingsPanel>
+              <SettingsPanelRow>
+                <p className="mb-2 text-sm text-muted-foreground">
+                  {t(
+                    modelLists?.engine.installed
+                      ? "accessibility.engineReady"
+                      : "accessibility.engineMissing"
+                  )}
+                </p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!!pending}
+                  onClick={() =>
+                    void perform("engine", async () => {
+                      await request("engine");
+                      setModels(await request<ModelLists>("models"));
+                    })
+                  }
+                >
+                  {t("accessibility.chooseEngine")}
+                </Button>
+              </SettingsPanelRow>
+            </SettingsPanel>
+          )}
+        </>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" onClick={onOpenSettings}>
+            {t("accessibility.settings")}
+          </Button>
+          {captions && (
+            <Button
+              disabled={!enabled || !!pending}
+              onClick={() =>
+                void perform(running ? "stop" : "start", () => request(running ? "stop" : "start"))
+              }
+            >
+              {t(running ? "accessibility.stopCaptions" : "accessibility.startCaptions")}
+            </Button>
+          )}
+        </div>
+      )}
+      {!settingsOnly && captions && (
+        <div
+          className="min-h-24 whitespace-pre-line rounded-lg border border-border bg-card px-4 py-3 text-sm"
+          aria-live="polite"
+        >
+          {state.lines.length
+            ? state.lines.join("\n")
+            : t(enabled ? `accessibility.status.${status}` : "accessibility.enableFirst")}
+        </div>
+      )}
+      {!settingsOnly && !captions && (
+        <>
+          <p className="text-sm text-muted-foreground">
+            {t("accessibility.selectHint", {
+              shortcut: settings.shortcut.replace("CommandOrControl", "Ctrl"),
+            })}
+          </p>
+          <Field label={t("accessibility.text")}>
+            <Textarea
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              maxLength={6000}
+              rows={4}
+            />
+          </Field>
+          <div className="flex items-center gap-3">
+            <Button
+              disabled={!enabled || (!running && (!text.trim() || !!pending))}
+              onClick={() => {
+                if (running)
+                  void request("stopReading").catch((reason) => setError(reason.message));
+                else void perform("read", () => request("read", text));
+              }}
+            >
+              {t(running ? "accessibility.stopSpeech" : "accessibility.read")}
+            </Button>
+            <span role="status" className="text-sm text-muted-foreground">
+              {t(enabled ? `accessibility.status.${status}` : "accessibility.enableFirst")}
+            </span>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}

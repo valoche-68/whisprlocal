@@ -1,6 +1,6 @@
 import { useMemo, useState, type ComponentType } from "react";
 import { useTranslation } from "react-i18next";
-import { Brain, Keyboard, Mic, Shield, Sliders, SquareSparkle, Wrench } from "./icons";
+import { Brain, Keyboard, Mic, Shield, Sliders, SquareSparkle, Wrench, Languages, AudioLines } from "./icons";
 import SidebarModal from "./ui/SidebarModal";
 import SettingsPage from "./SettingsPage";
 import { LEGACY_SUB_TAB, SECTION_ALIASES, type SettingsSectionType } from "../lib/settingsNav";
@@ -12,6 +12,8 @@ const SECTIONS = [
   { id: "hotkeys", icon: Keyboard, group: "app" },
   { id: "toneStyle", icon: SquareSparkle, group: "app" },
   { id: "speechToText", icon: Mic, group: "aiModels" },
+  { id: "liveCaptions", icon: Languages, group: "aiModels" },
+  { id: "readAloud", icon: AudioLines, group: "aiModels" },
   { id: "llms", icon: Brain, group: "aiModels" },
   { id: "privacyData", icon: Shield, group: "system" },
   { id: "system", icon: Wrench, group: "system" },

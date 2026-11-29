@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { ArrowUpDown } from "./icons";
+import { LOCAL_MODELS_CHANGED_EVENT } from "../hooks/useModelDownload";
+import { openExternalLink } from "../utils/externalLinks";
 import { Button } from "./ui/button";
 import { SettingsPanel, SettingsPanelRow, SettingsRow } from "./ui/SettingsSection";
 import { Textarea } from "./ui/textarea";
 import { Toggle } from "./ui/toggle";
+import HuggingFaceWhisperBrowser from "./HuggingFaceWhisperBrowser";
 import {
   AccessibilityModelPicker,
   languageName,
@@ -55,6 +59,7 @@ export type AccessibilityAPI = {
   onAccessibilityStatus?: (
     callback: (status: LocalStatus, settings: Preferences, shortcutAvailable: boolean) => void
   ) => () => void;
+  captionOverlay?: (command: "shape" | "drag-start" | "drag-end", textHeight?: number) => void;
 };
 
 async function request<T>(action: string, ...args: unknown[]): Promise<T> {
@@ -79,6 +84,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 export function LiveCaptionOverlay() {
   const { t } = useTranslation();
   const [status, setStatus] = useState<LocalStatus>();
+  const textRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const remove = window.electronAPI?.onAccessibilityStatus?.(setStatus);
     let active = true;
@@ -93,20 +99,51 @@ export function LiveCaptionOverlay() {
     };
   }, []);
 
-  if (status?.captions === "idle") return null;
+  const visible = status?.captions !== "idle";
+  useEffect(() => {
+    const text = textRef.current;
+    if (!visible || !text) return;
+    const updateShape = () => {
+      window.electronAPI?.captionOverlay?.("shape", text.getBoundingClientRect().height);
+    };
+    updateShape();
+    const observer = new ResizeObserver(updateShape);
+    observer.observe(text);
+    return () => observer.disconnect();
+  }, [visible]);
+
+  if (!visible) return null;
   return (
     <div className="live-caption-surface fixed inset-0 flex items-end justify-center p-2">
       <div
-        aria-live="polite"
-        className="max-h-full w-full overflow-hidden rounded-xl bg-neutral-950/90 px-5 py-3 text-center text-lg leading-snug text-white shadow-lg"
+        ref={textRef}
+        className="relative max-h-[116px] w-full overflow-hidden rounded-xl bg-neutral-950/90 px-12 py-3 text-center text-lg leading-snug text-white"
       >
-        {status?.lines.length
-          ? status.lines.map((line, i) => (
-              <div className="line-clamp-2 break-words" key={i}>
-                {line}
-              </div>
-            ))
-          : t("accessibility.waiting")}
+        <button
+          type="button"
+          tabIndex={-1}
+          title={t("accessibility.moveCaptions")}
+          aria-label={t("accessibility.moveCaptions")}
+          className="absolute right-1.5 top-1.5 grid h-7 w-8 touch-none cursor-grab place-items-center rounded-md text-white/75 hover:bg-white/10 hover:text-white active:cursor-grabbing"
+          onPointerDown={(event) => {
+            if (!event.isPrimary || event.button !== 0) return;
+            event.preventDefault();
+            event.currentTarget.setPointerCapture(event.pointerId);
+            window.electronAPI?.captionOverlay?.("drag-start");
+          }}
+          onLostPointerCapture={() => window.electronAPI?.captionOverlay?.("drag-end")}
+        >
+          <ArrowUpDown aria-hidden="true" size={15} />
+        </button>
+        <div aria-live="polite">
+          {status?.lines.length
+            ? status.lines.map((line, i) => (
+                <div className="line-clamp-2 break-words" key={i}>
+                  {line}
+                </div>
+              ))
+            : t("accessibility.waiting")}
+        </div>
       </div>
     </div>
   );
@@ -185,14 +222,28 @@ export default function LocalAccessibility({
   function runModel(
     kind: AccessibilityModelKind,
     action: "download" | "import",
-    id: string,
+    id: string | undefined,
     key: "recognition" | "translator" | "voice"
   ) {
     void perform(`${action}-${kind}`, async () => {
+      if (kind === "recognition" && action === "import") {
+        const result = await window.electronAPI?.importWhisperModel?.();
+        if (result?.canceled) return;
+        if (!result?.success) {
+          throw new Error(
+            result?.code === "GGUF_UNSUPPORTED"
+              ? t("transcription.whisperImport.errors.ggufUnsupported")
+              : (result?.error ?? t("transcription.whisperImport.errors.invalidModel"))
+          );
+        }
+        window.dispatchEvent(new Event(LOCAL_MODELS_CHANGED_EVENT));
+        setModels(await request<ModelLists>("models"));
+        return;
+      }
       const result = await request<unknown>("model", kind, action, id);
       const lists = await request<ModelLists>("models");
       setModels(lists);
-      const next = action === "download" ? id : typeof result === "string" ? result : "";
+      const next = action === "download" ? id : typeof result === "string" ? result : undefined;
       const listKey = kind === "voice" ? "voices" : kind;
       const known = lists?.[listKey]?.find((model) => model?.id === next);
       if (next && known?.installed && next !== snapshotRef.current?.settings[key]) {
@@ -261,9 +312,36 @@ export default function LocalAccessibility({
             importLabel={t(`accessibility.import_${kind}`)}
             onSelect={(id) => void save(key, id)}
             onDownload={(id) => runModel(kind, "download", id, key)}
-            onImport={() => runModel(kind, "import", settings[key], key)}
+            onImport={() => runModel(kind, "import", undefined, key)}
           />
         </SettingsPanelRow>
+        {kind === "recognition" && (
+          <SettingsPanelRow>
+            <HuggingFaceWhisperBrowser
+              testIdPrefix="captions-hf-whisper"
+              onInstalled={() =>
+                void request<ModelLists>("models").then(setModels, (reason: Error) =>
+                  setError(reason.message)
+                )
+              }
+            />
+          </SettingsPanelRow>
+        )}
+        {kind === "translation" && (
+          <SettingsPanelRow>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                openExternalLink(
+                  "https://huggingface.co/models?pipeline_tag=translation&library=gguf&sort=downloads"
+                )
+              }
+            >
+              {t("accessibility.browseTranslationModels")}
+            </Button>
+          </SettingsPanelRow>
+        )}
       </SettingsPanel>
     );
   }
@@ -315,6 +393,13 @@ export default function LocalAccessibility({
             <SettingsPanelRow className="grid gap-3 sm:grid-cols-2">
               {languageSelect(captions ? "captionSource" : "speechSource", true)}
               {languageSelect(captions ? "captionTarget" : "speechTarget", false)}
+              {captions &&
+                (settings.captionTarget === "original" ||
+                  settings.captionSource === settings.captionTarget) && (
+                  <p className="text-xs text-muted-foreground sm:col-span-2">
+                    {t("accessibility.sameLanguageCaptions")}
+                  </p>
+                )}
             </SettingsPanelRow>
             {captions && (
               <SettingsPanelRow>

@@ -4,7 +4,7 @@ import { Button } from "./ui/button";
 import { ModelCard, type ModelCardOption } from "./ui/ModelCardList";
 import { ProviderTabs } from "./ui/ProviderTabs";
 import { SectionHeader } from "./ui/SettingsSection";
-import { Languages, Loader2, Upload } from "./icons";
+import { Languages, Loader2, Mic, Upload } from "./icons";
 
 export type AccessibilityModel = {
   id: string;
@@ -16,6 +16,7 @@ export type AccessibilityModel = {
   size?: string;
   description?: string;
   language?: string;
+  provider?: string;
   recommended?: boolean;
 };
 
@@ -98,16 +99,13 @@ export function AccessibilityModelPicker({
   const groups = useMemo(() => {
     const map = new Map<string, AccessibilityModel[]>();
     for (const model of list) {
-      const group =
-        typeof model.language === "string" && model.language.trim()
-          ? model.language.trim()
-          : OTHER_GROUP;
+      const group = (kind === "recognition" ? model.provider : model.language) || OTHER_GROUP;
       map.set(group, [...(map.get(group) ?? []), model]);
     }
     return [...map.entries()].sort(([a], [b]) =>
       a === OTHER_GROUP ? 1 : b === OTHER_GROUP ? -1 : 0
     );
-  }, [list]);
+  }, [kind, list]);
 
   const selectedGroup =
     groups.find(([, items]) => items.some(({ id }) => id === selectedId))?.[0] ?? groups[0]?.[0];
@@ -139,12 +137,18 @@ export function AccessibilityModelPicker({
           <ProviderTabs
             providers={groups.map(([group, items]) => ({
               id: group,
-              name: groupLabel(t, group),
+              name: kind === "recognition" && group !== OTHER_GROUP ? group : groupLabel(t, group),
               recommended: items.some((item) => item.recommended),
             }))}
             selectedId={activeGroup ?? ""}
             onSelect={setBrowsedGroup}
-            renderIcon={() => <Languages size={12} aria-hidden="true" />}
+            renderIcon={() =>
+              kind === "recognition" ? (
+                <Mic size={12} aria-hidden="true" />
+              ) : (
+                <Languages size={12} aria-hidden="true" />
+              )
+            }
             wrap
           />
         </div>
@@ -164,12 +168,18 @@ export function AccessibilityModelPicker({
       {visible.length ? (
         <div className="space-y-0.5">
           {visible.map((model) => {
+            const size =
+              formatModelSize(model.sizeBytes) ||
+              (typeof model.size === "string" ? model.size : "");
+            const language =
+              kind === "recognition" && model.language && model.language !== "multi"
+                ? languageName(t, model.language)
+                : "";
             const card: ModelCardOption = {
               value: model.id,
               label: model.label || baseName(model.id),
               description:
-                formatModelSize(model.sizeBytes) ||
-                (typeof model.size === "string" ? model.size : "") ||
+                [size, language].filter(Boolean).join(" · ") ||
                 (typeof model.description === "string" ? model.description : undefined),
               recommended: model.recommended,
               isDownloaded: model.installed,

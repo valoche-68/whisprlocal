@@ -1293,7 +1293,65 @@ export interface WhisperModelImportResult {
   size_mb?: number;
   error?: string;
   code?: string;
+  reason?: string;
   supportedSizes?: string[];
+  detectedSize?: string;
+}
+
+export type HuggingFaceWhisperUnsupportedReason =
+  | "english-only"
+  | "variant"
+  | "quantization"
+  | "format"
+  | "unverifiable"
+  | "untrusted";
+
+export interface HuggingFaceWhisperRepo {
+  id: string;
+  downloads: number;
+  likes: number;
+  gated: boolean;
+  trusted: boolean;
+  url: string | null;
+}
+
+export interface HuggingFaceWhisperSearchResult {
+  success: boolean;
+  repos?: HuggingFaceWhisperRepo[];
+  code?: string;
+  error?: string;
+}
+
+export interface HuggingFaceWhisperFile {
+  path: string;
+  sizeBytes: number | null;
+  sha256: string | null;
+  slot: string | null;
+  installed: boolean;
+  downloadable: boolean;
+  reason: HuggingFaceWhisperUnsupportedReason | null;
+}
+
+export interface HuggingFaceWhisperFilesResult {
+  success: boolean;
+  repo?: string;
+  revision?: string;
+  trusted?: boolean;
+  url?: string | null;
+  files?: HuggingFaceWhisperFile[];
+  ggufCount?: number;
+  code?: string;
+  error?: string;
+}
+
+export interface HuggingFaceWhisperDownloadResult {
+  success: boolean;
+  model?: string;
+  fileName?: string;
+  source?: { repo: string; revision: string; path: string };
+  code?: string;
+  reason?: string;
+  error?: string;
 }
 
 export interface WhisperModelsListResult {
@@ -2623,6 +2681,12 @@ declare global {
       checkModelStatus: (modelName: string) => Promise<WhisperModelResult>;
       listWhisperModels: () => Promise<WhisperModelsListResult>;
       importWhisperModel?: (modelName?: string) => Promise<WhisperModelImportResult>;
+      searchHuggingFaceWhisper?: (query?: string) => Promise<HuggingFaceWhisperSearchResult>;
+      listHuggingFaceWhisperFiles?: (repo: string) => Promise<HuggingFaceWhisperFilesResult>;
+      downloadHuggingFaceWhisperFile?: (request: {
+        repo: string;
+        path: string;
+      }) => Promise<HuggingFaceWhisperDownloadResult>;
       deleteWhisperModel: (modelName: string) => Promise<WhisperModelDeleteResult>;
       deleteAllWhisperModels: () => Promise<{
         success: boolean;

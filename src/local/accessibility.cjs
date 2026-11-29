@@ -4,39 +4,42 @@ const { randomUUID } = require("node:crypto");
 const path = require("node:path");
 const { app, BrowserWindow, dialog, globalShortcut, ipcMain, screen } = require("electron");
 const { isFromWindow } = require("../helpers/ipcSender");
-const WhisperManager = require("../helpers/whisper");
+const DragManager = require("../helpers/dragManager");
+const { WindowPositionUtil } = require("../helpers/windowConfig");
+const { plasmaWorkAreas } = require("../helpers/plasmaWorkAreas");
+const debugLogger = require("../helpers/debugLogger");
 const LlamaServer = require("../helpers/llamaServer");
+const {
+  createCaptionRecognition,
+  DEFAULT_RECOGNITION_MODEL,
+  getRecognitionModelIds,
+} = require("./captionRecognition.cjs");
 const { captureMonitor, listMonitors } = require("./liveAudio.cjs");
 const {
   languageNames,
   languages,
-  translationPrompt,
   chooseVoice,
+  extractResultLanguage,
+  resolveTranslationPlan,
+  translationMessages,
+  translationMaxTokens,
+  cleanTranslationOutput,
 } = require("./accessibilityLanguages.cjs");
 const { registryData } = require("../models/registryData.js");
 
 const defaultSettings = {
   captionsEnabled: false,
   speechEnabled: false,
-  recognition: "turbo",
+  recognition: DEFAULT_RECOGNITION_MODEL,
   audioOutput: "",
   captionSource: "en",
   captionTarget: "fr",
+  captionPosition: null,
   translator: "qwen3-1.7b-q8_0",
   voice: "fr_FR-siwis-medium",
   speechSource: "auto",
   speechTarget: "original",
   shortcut: "CommandOrControl+Shift+F9",
-};
-const recognitionLabels = {
-  tiny: "Whisper Tiny",
-  base: "Whisper Base",
-  small: "Whisper Small",
-  medium: "Whisper Medium",
-  large: "Whisper Large v3",
-  "large-q5": "Whisper Large v3 Q5",
-  turbo: "Whisper Large v3 Turbo",
-  "turbo-q5": "Whisper Large v3 Turbo Q5",
 };
 const translators = {
   "qwen3-1.7b-q8_0": "Qwen3 1.7B Q8",
@@ -46,12 +49,6 @@ const translators = {
   "ministral-3-3b-instruct-2512-q4_k_m": "Ministral 3 3B Q4",
 };
 
-function availableRecognizers() {
-  return Object.entries(registryData.whisperModels).filter(([id]) =>
-    Object.hasOwn(recognitionLabels, id)
-  );
-}
-
 function preferences(value) {
   const result = { ...defaultSettings };
   if (!value || typeof value !== "object") return result;
@@ -59,7 +56,7 @@ function preferences(value) {
     if (typeof value[key] === "boolean") result[key] = value[key];
   }
   for (const [key, allowed] of Object.entries({
-    recognition: availableRecognizers().map(([id]) => id),
+    recognition: getRecognitionModelIds(),
     captionSource: ["auto", ...languages],
     captionTarget: ["original", ...languages],
     speechSource: ["auto", ...languages],
@@ -73,6 +70,15 @@ function preferences(value) {
   }
   if (typeof value.audioOutput === "string" && /^[a-z0-9_.:-]{0,200}$/i.test(value.audioOutput))
     result.audioOutput = value.audioOutput;
+  const position = value.captionPosition;
+  if (
+    Number.isSafeInteger(position?.x) &&
+    Number.isSafeInteger(position?.y) &&
+    Math.abs(position.x) <= 100_000 &&
+    Math.abs(position.y) <= 100_000
+  ) {
+    result.captionPosition = { x: position.x, y: position.y };
+  }
   if (typeof value.shortcut === "string" && /^[a-z0-9+]{2,75}$/i.test(value.shortcut)) {
     result.shortcut = value.shortcut;
   }
@@ -83,14 +89,14 @@ async function installAccessibility({
   windowManager,
   selectionManager,
   whisperManager,
+  parakeetManager,
+  trayManager,
   cuda,
   vulkan,
   livePolicy,
 }) {
   const config = path.join(app.getPath("userData"), "accessibility.json");
-  const whisper = new WhisperManager({ sidecarName: "accessibility-whisper" });
-  whisper.setGpuBinaryManagers({ cuda, vulkan });
-  whisper.serverManager.setIdleTimeoutSeconds(5);
+  const recognizer = createCaptionRecognition({ whisperManager, parakeetManager, cuda, vulkan });
   const llama = new LlamaServer({ sidecarName: "accessibility-llama", idleTimeoutMs: 5000 });
   const catalog = require("../helpers/modelManagerBridge").default;
   const userData = app.getPath("userData");
@@ -107,7 +113,7 @@ async function installAccessibility({
   }
   const models = require("./accessibilityModels.cjs").createAccessibilityModels({
     voicesDir: path.join(userData, "accessibility", "voices"),
-    whisperModelsDir: whisper.getModelsDir(),
+    whisperModelsDir: recognizer.getWhisperModelsDir(),
     registryData,
     piperPath,
     tmpRoot: process.env.XDG_RUNTIME_DIR || require("node:os").tmpdir(),
@@ -178,13 +184,22 @@ async function installAccessibility({
   let waitForCapture = null;
   let speaking = null;
   let overlay = null;
+  const captionDrag = new DragManager();
+  let dragInitialPosition = null;
+  let dragTimeout = null;
   let recentLines = [];
   let translationQueue = Promise.resolve();
   let saving = Promise.resolve();
   let state = { captions: "idle", speech: "idle", lines: [], captionError: "", speechError: "" };
+  let lastCaptionMenuKey;
 
   function publish(change) {
     state = { ...state, ...change };
+    const menuKey = `${settings.captionsEnabled}:${captionRunning()}`;
+    if (menuKey !== lastCaptionMenuKey) {
+      lastCaptionMenuKey = menuKey;
+      trayManager?.updateTrayMenu();
+    }
     for (const win of [windowManager.controlPanelWindow, overlay]) {
       if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
         win.webContents.send("accessibility-status", state, settings, !!registeredShortcut);
@@ -192,13 +207,50 @@ async function installAccessibility({
     }
   }
 
+  function captionRunning() {
+    return state.captions === "active" || state.captions === "starting";
+  }
+
+  function stopOverlayDrag(win) {
+    clearTimeout(dragTimeout);
+    const initial = dragInitialPosition;
+    dragInitialPosition = null;
+    if (!initial) return;
+    void captionDrag.stopWindowDrag();
+    if (win.isDestroyed()) return;
+    const [x, y] = win.getPosition();
+    if (x === initial[0] && y === initial[1]) return;
+    void save({ captionPosition: { x, y } }).catch((error) =>
+      debugLogger.warn("Could not save subtitle position", { error: error.message }, "captions")
+    );
+  }
+
+  // The transparent margins should pass clicks to the application behind us.
+  function setOverlayShape(win, textHeight) {
+    const [width, height] = win.getSize();
+    const text = Math.ceil(textHeight);
+    win.setShape([{ x: 8, y: height - text - 8, width: width - 16, height: text }]);
+  }
+
   async function openOverlay() {
-    const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-    const width = Math.max(260, Math.min(850, workArea.width - 48));
+    const display = plasmaWorkAreas.resolve(
+      screen.getDisplayNearestPoint(settings.captionPosition ?? screen.getCursorScreenPoint())
+    );
+    const workArea = display.workArea;
+    const width = Math.min(850, Math.max(260, workArea.width - 48), workArea.width);
     const height = 160;
+    const bounds = WindowPositionUtil.clampToWorkArea(
+      {
+        x: Math.round(workArea.x + (workArea.width - width) / 2),
+        y: workArea.y + workArea.height - height - 24,
+        ...settings.captionPosition,
+        width,
+        height,
+      },
+      display
+    );
     const win = new BrowserWindow({
-      x: Math.round(workArea.x + (workArea.width - width) / 2),
-      y: workArea.y + workArea.height - height - 24,
+      ...bounds,
       width,
       height,
       title: "WhisprLocal",
@@ -217,14 +269,15 @@ async function installAccessibility({
       },
     });
     overlay = win;
-    win.setIgnoreMouseEvents(true);
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.webContents.on("will-navigate", (event) => event.preventDefault());
     win.once("closed", () => {
+      stopOverlayDrag(win);
       if (overlay !== win) return;
       overlay = null;
       void stopCaptions();
     });
+    setOverlayShape(win, 48);
     await windowManager.loadWindowContent(win, false, { "live-captions": "true" });
     if (!win.isDestroyed()) win.showInactive();
   }
@@ -236,8 +289,15 @@ async function installAccessibility({
       throw new Error("Live captions and reading are unavailable under managed device policy.");
   }
 
-  function translate(text, source, target, model, signal) {
-    if (target === "original" || source === target) return Promise.resolve(text);
+  function translate(text, source, target, model, signal, options = {}) {
+    const live = options.live === true;
+    const plan = resolveTranslationPlan({
+      text,
+      source,
+      target,
+      detectedLanguage: options.detectedLanguage,
+    });
+    if (plan.skip) return Promise.resolve(text);
     const pending = translationQueue.then(async () => {
       signal.throwIfAborted();
       catalog.ensureInitialized();
@@ -247,27 +307,34 @@ async function installAccessibility({
         : (await importedModels()).some(({ id }) => id === model)
           ? path.join(ggufDir, model)
           : null;
-      if (!modelPath || !(await catalog.checkModelValid(modelPath))) {
+      const alreadyLoaded = llama.ready && llama.modelPath === modelPath;
+      if (!modelPath || (!alreadyLoaded && !(await catalog.checkModelValid(modelPath)))) {
         throw new Error("Download or import a translation model in Settings.");
       }
-      const deadline = AbortSignal.any([signal, AbortSignal.timeout(45_000)]);
+      const timeoutMs = live && llama.ready ? 15_000 : 45_000;
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
       await llama.start(modelPath, {
-        contextSize: 4096,
+        contextSize: 2048,
         threads: 4,
-        cacheRamMiB: 0,
+        cacheRamMiB: 128,
         abortStartup: true,
         gpuLayers: 99,
         signal: deadline,
       });
-      const prompt = translationPrompt(text, source, target);
-      const result = await llama.inference([{ role: "user", content: prompt }], {
-        temperature: 0.05,
-        max_tokens: 1536,
+      const messages = translationMessages(text, plan.source, plan.target, { live });
+      const result = await llama.inference(messages, {
+        temperature: 0,
+        max_tokens: translationMaxTokens(text, { live }),
+        disableThinking: true,
         signal: deadline,
-        requireCompleteOutput: true,
+        requireCompleteOutput: !live,
       });
-      if (!result.trim()) throw new Error("The translation model returned no text.");
-      return result;
+      const cleaned = cleanTranslationOutput(result, { live, sourceText: text });
+      if (!cleaned) {
+        if (live) return text;
+        throw new Error("The translation model returned no text.");
+      }
+      return cleaned;
     });
     translationQueue = pending.catch(() => {});
     return pending;
@@ -283,10 +350,13 @@ async function installAccessibility({
     recentLines = [];
     const win = overlay;
     overlay = null;
-    if (win && !win.isDestroyed()) win.destroy();
+    if (win && !win.isDestroyed()) {
+      stopOverlayDrag(win);
+      win.destroy();
+    }
     publish({ captions: "idle", lines: [], captionError: "" });
     stopping = (async () => {
-      await whisper.stopServer();
+      await recognizer.stop();
       if (!speaking) {
         llama.cancelInference();
         await llama.stop();
@@ -306,8 +376,19 @@ async function installAccessibility({
     assertLocalAllowed();
     if (!settings.captionsEnabled) throw new Error("Enable live captions in Settings.");
     const chosen = { ...settings };
-    if (!whisper.isModelDownloaded(chosen.recognition))
-      throw new Error("Download a Whisper model in Settings.");
+    const readiness = recognizer.canRun(chosen.recognition);
+    if (!readiness.ok) throw new Error(readiness.message);
+    const { supportedLanguages, supportsAutoLanguage, label } = readiness.model;
+    let source = chosen.captionSource;
+    if (source === "auto" && !supportsAutoLanguage) {
+      if (supportedLanguages?.length !== 1) {
+        throw new Error(`Choose a source language in Settings for ${label}.`);
+      }
+      source = supportedLanguages[0];
+    }
+    if (source !== "auto" && supportedLanguages?.length && !supportedLanguages.includes(source)) {
+      throw new Error(`${label} does not support this source language.`);
+    }
     const controller = new AbortController();
     capture = controller;
     publish({ captions: "starting", captionError: "", lines: [] });
@@ -327,22 +408,27 @@ async function installAccessibility({
         },
         async onAudio(audio) {
           assertLocalAllowed();
-          const result = await whisper.transcribeLocalWhisper(audio, {
+          const result = await recognizer.transcribe(audio, {
             model: chosen.recognition,
-            language: chosen.captionSource,
+            language: source,
             vadEnabled: true,
             skipDecoderThresholds: true,
             signal: controller.signal,
           });
           if (!result.success || controller.signal.aborted || speaking || !result.text) return;
+          const modelLanguage =
+            readiness.model.language && readiness.model.language !== "multi"
+              ? readiness.model.language
+              : null;
           const line = await translate(
             result.text,
-            chosen.captionSource,
+            source,
             chosen.captionTarget,
             chosen.translator,
-            controller.signal
+            controller.signal,
+            { detectedLanguage: extractResultLanguage(result) || modelLanguage, live: true }
           );
-          if (controller.signal.aborted || speaking || recentLines.at(-1) === line) return;
+          if (controller.signal.aborted || speaking || !line || recentLines.at(-1) === line) return;
           recentLines = [...recentLines.slice(-1), line];
           publish({ lines: recentLines });
         },
@@ -523,14 +609,7 @@ async function installAccessibility({
     const voices = unwrap(await models.listVoices());
     const engine = await models.detectPiper();
     return {
-      recognition: availableRecognizers().map(([id, model]) => ({
-        id,
-        label: recognitionLabels[id],
-        sizeBytes: model.expectedSizeBytes,
-        language: "multi",
-        recommended: id === "turbo",
-        installed: whisper.isModelDownloaded(id),
-      })),
+      recognition: recognizer.listModels(),
       translation: [
         ...(await Promise.all(
           Object.entries(translators).map(async ([id, label]) => {
@@ -570,18 +649,14 @@ async function installAccessibility({
   async function modelAction(kind, action, id) {
     assertLocalAllowed();
     const window = windowManager.controlPanelWindow;
-    if (
-      action === "download" &&
-      kind === "recognition" &&
-      availableRecognizers().some(([key]) => key === id)
-    ) {
-      await whisperManager.downloadWhisperModel(id);
+    if (action === "download" && kind === "recognition") {
+      await recognizer.download(id);
     } else if (action === "download" && kind === "translation" && Object.hasOwn(translators, id)) {
       await catalog.downloadModel(id);
     } else if (action === "download" && kind === "voice") {
       unwrap(await models.downloadVoice(id));
-    } else if (action === "import" && ["recognition", "translation", "voice"].includes(kind)) {
-      const extension = { recognition: "bin", translation: "gguf", voice: "onnx" }[kind];
+    } else if (action === "import" && ["translation", "voice"].includes(kind)) {
+      const extension = kind === "voice" ? "onnx" : "gguf";
       const picked = await dialog.showOpenDialog(window, {
         properties: ["openFile"],
         filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
@@ -590,15 +665,6 @@ async function installAccessibility({
       const file = picked.filePaths[0];
       if (kind === "voice") {
         return unwrap(await models.importPiperVoice({ onnxPath: file })).voice.id;
-      }
-      if (kind === "recognition") {
-        const model = unwrap(await models.importWhisperModel({ filePath: file }));
-        require("../helpers/installedModels").rememberInstalledModel(
-          "whisperModels",
-          "",
-          model.size
-        );
-        return model.size;
       }
       return importTranslation(file);
     } else {
@@ -647,6 +713,30 @@ async function installAccessibility({
       return { error: error.message };
     }
   });
+  const onOverlayControl = (event, command, textHeight) => {
+    const win = overlay;
+    if (!isFromWindow(event, win)) return;
+    if (
+      command === "shape" &&
+      Number.isFinite(textHeight) &&
+      textHeight >= 1 &&
+      textHeight <= 116
+    ) {
+      setOverlayShape(win, textHeight);
+    } else if (command === "drag-start" && !dragInitialPosition) {
+      dragInitialPosition = win.getPosition();
+      void captionDrag.startWindowDrag(win);
+      dragTimeout = setTimeout(() => stopOverlayDrag(win), 30_000);
+      dragTimeout.unref();
+    } else if (command === "drag-end") {
+      stopOverlayDrag(win);
+    }
+  };
+  ipcMain.on("caption-overlay-control", onOverlayControl);
+  trayManager?.setCaptionActions({
+    getState: () => ({ enabled: settings.captionsEnabled, running: captionRunning() }),
+    toggle: () => (captionRunning() ? stopCaptions() : startCaptions()),
+  });
   const restoreShortcut = () => {
     const pending = saving.then(registerShortcut).then(() => publish({}));
     saving = pending.catch(() => {});
@@ -654,7 +744,9 @@ async function installAccessibility({
   hotkeys.once("hotkey-loaded", restoreShortcut);
 
   return async () => {
+    trayManager?.setCaptionActions(null);
     ipcMain.removeHandler("accessibility-action");
+    ipcMain.removeListener("caption-overlay-control", onOverlayControl);
     hotkeys.removeListener("hotkey-loaded", restoreShortcut);
     speaking?.abort();
     await saving;

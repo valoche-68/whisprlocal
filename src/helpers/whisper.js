@@ -688,6 +688,7 @@ class WhisperManager extends EventEmitter {
       vadConfig,
       signal: options.signal,
       skipDecoderThresholds: options.skipDecoderThresholds === true,
+      includeLanguage: options.includeLanguage === true,
     });
   }
 
@@ -778,6 +779,7 @@ class WhisperManager extends EventEmitter {
       initialPrompt,
       signal: options.signal,
       skipDecoderThresholds: options.skipDecoderThresholds,
+      includeLanguage: options.includeLanguage,
     });
     const elapsed = Date.now() - startTime;
 
@@ -786,7 +788,11 @@ class WhisperManager extends EventEmitter {
       resultKeys: Object.keys(result),
     });
 
-    return this.parseWhisperResult(result);
+    const parsed = this.parseWhisperResult(result);
+    if (parsed.success && options.includeLanguage && typeof result.language === "string") {
+      return { ...parsed, language: result.language };
+    }
+    return parsed;
   }
 
   async transcribeViaLan(audioBlob, url, options = {}) {

@@ -618,7 +618,13 @@ async function startApp() {
   if (process.platform === "linux") {
     try {
       const disposeAccessibility = await require("./src/local/accessibility.cjs").installAccessibility({
-        windowManager, selectionManager, whisperManager, cuda: whisperCudaManager, vulkan: whisperVulkanManager,
+        windowManager,
+        selectionManager,
+        whisperManager,
+        parakeetManager,
+        trayManager,
+        cuda: whisperCudaManager,
+        vulkan: whisperVulkanManager,
         livePolicy: () => ipcHandlers.effectivePolicyManager.getCurrent(),
       });
       sidecarRegistry.register("accessibility", disposeAccessibility);

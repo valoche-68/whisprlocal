@@ -302,3 +302,193 @@ test("enforces localModelPolicy before copying a blocked Whisper model", async (
   assert.equal(dialogCalls.length, 0);
   assert.deepEqual(fs.readdirSync(modelsDir), []);
 });
+
+// ---- Header-based detection (no size picker) and Hugging Face downloads ----
+
+function ggmlHeader({ vocab = 51865, state, audioLayers, textLayers, mels = 80, ftype = 1 }) {
+  const buf = Buffer.alloc(48);
+  buf.writeUInt32LE(0x67676d6c, 0);
+  [vocab, 1500, state, 6, audioLayers, 448, state, 6, textLayers, mels, ftype].forEach((v, i) =>
+    buf.writeInt32LE(v, 4 + i * 4)
+  );
+  return buf;
+}
+const TINY = { state: 384, audioLayers: 4, textLayers: 4 };
+const BASE = { state: 512, audioLayers: 6, textLayers: 6 };
+
+function writeRealHeaderFixture(filePath, headerOpts, sizeBytes) {
+  fs.writeFileSync(filePath, ggmlHeader(headerOpts));
+  fs.truncateSync(filePath, sizeBytes);
+  return filePath;
+}
+
+test("detects the Whisper size from the GGML header whatever the file is called", async (t) => {
+  const { modelsDir, srcDir, handlers } = setup(t);
+  const sourceFile = writeRealHeaderFixture(
+    path.join(srcDir, "downloaded (1).bin"),
+    BASE,
+    registryData.whisperModels.base.expectedSizeBytes
+  );
+  nextDialogResult = { canceled: false, filePaths: [sourceFile] };
+
+  const result = await handlers._importWhisperModel(trustedEvent);
+  assert.equal(result.success, true, result.error);
+  assert.equal(result.model, "base");
+  assert.equal(fs.existsSync(path.join(modelsDir, "ggml-base.bin")), true);
+});
+
+test("the header wins over a misleading file name and English-only models are refused", async (t) => {
+  const { modelsDir, srcDir, handlers } = setup(t);
+  const misnamed = writeRealHeaderFixture(
+    path.join(srcDir, "ggml-base.bin"),
+    TINY,
+    registryData.whisperModels.tiny.expectedSizeBytes
+  );
+  nextDialogResult = { canceled: false, filePaths: [misnamed] };
+  const r1 = await handlers._importWhisperModel(trustedEvent);
+  assert.equal(r1.success, true, r1.error);
+  assert.equal(r1.model, "tiny");
+  assert.equal(fs.existsSync(path.join(modelsDir, "ggml-base.bin")), false);
+
+  const english = writeRealHeaderFixture(
+    path.join(srcDir, "ggml-small.bin"),
+    { vocab: 51864, ...BASE },
+    registryData.whisperModels.base.expectedSizeBytes
+  );
+  nextDialogResult = { canceled: false, filePaths: [english] };
+  const r2 = await handlers._importWhisperModel(trustedEvent);
+  assert.equal(r2.success, false);
+  assert.equal(r2.code, "UNSUPPORTED_WHISPER_VARIANT");
+  assert.equal(r2.reason, "english-only");
+});
+
+test("a legacy explicit size must agree with the file header", async (t) => {
+  const { modelsDir, srcDir, handlers } = setup(t);
+  const tinyFile = writeRealHeaderFixture(
+    path.join(srcDir, "x.bin"),
+    TINY,
+    registryData.whisperModels.tiny.expectedSizeBytes
+  );
+  nextDialogResult = { canceled: false, filePaths: [tinyFile] };
+  const result = await handlers._importWhisperModel(trustedEvent, "base");
+  assert.equal(result.success, false);
+  assert.equal(result.code, "SIZE_MISMATCH");
+  assert.deepEqual(fs.readdirSync(modelsDir), []);
+});
+
+const HUB_SHA = "c".repeat(40);
+function hubSetup(t, { header = BASE, siblings } = {}) {
+  const ctx = setup(t);
+  const sizeBytes = registryData.whisperModels.base.expectedSizeBytes;
+  const fileBytes = Buffer.concat([ggmlHeader(header), Buffer.alloc(1024)]);
+  const sha256 = require("node:crypto").createHash("sha256").update(fileBytes).digest("hex");
+  const requests = [];
+  const progress = [];
+  ctx.handlers.windowManager.sendToControlPanel = (channel, payload) =>
+    progress.push([channel, payload]);
+  ctx.handlers.localModelDownloadStatus = {
+    has: () => false,
+    start: () => {},
+    update: () => ({ sequence: 1 }),
+    finish: () => ({ sequence: 1 }),
+  };
+  ctx.handlers._hubFetchJson = async (url) => {
+    requests.push(url);
+    if (url.includes("/api/models?")) return [{ id: "ggerganov/whisper.cpp" }];
+    return {
+      id: "ggerganov/whisper.cpp",
+      sha: HUB_SHA,
+      siblings: siblings || [{ rfilename: "ggml-base.bin", lfs: { sha256, size: sizeBytes } }],
+    };
+  };
+  ctx.handlers._hubFetchHead = async (url, bytes) => {
+    requests.push(url);
+    return fileBytes.subarray(0, bytes);
+  };
+  ctx.handlers._hubDownloadFile = async (url, dest, options) => {
+    requests.push(url);
+    assert.equal(options.expectedSha256, sha256);
+    options.onProgress?.(512, 1024);
+    fs.writeFileSync(dest, fileBytes);
+    return dest;
+  };
+  return { ...ctx, requests, progress, sha256 };
+}
+
+test("Hub search and listing need the control panel and use only huggingface.co", async (t) => {
+  const { handlers, requests } = hubSetup(t);
+  assert.equal(
+    (await handlers._searchHuggingFaceWhisper({ sender: {}, senderFrame: {} }, "x")).code,
+    "UNAUTHORIZED_WINDOW"
+  );
+  const empty = await handlers._searchHuggingFaceWhisper(trustedEvent, "");
+  assert.deepEqual(
+    empty.repos.map((r) => r.id),
+    ["ggerganov/whisper.cpp"]
+  );
+  assert.equal(requests.length, 0, "the default list needs no network");
+  const search = await handlers._searchHuggingFaceWhisper(trustedEvent, "large");
+  assert.equal(search.success, true);
+  const listing = await handlers._listHuggingFaceWhisperFiles(trustedEvent, "ggerganov/whisper.cpp");
+  assert.equal(listing.success, true);
+  assert.equal(listing.files[0].slot, "base");
+  assert.ok(requests.every((url) => new URL(url).origin === "https://huggingface.co"));
+  assert.equal(
+    (await handlers._listHuggingFaceWhisperFiles(trustedEvent, "../etc")).code,
+    "INVALID_REPO"
+  );
+});
+
+test("Hub download installs into the slot the header names, at a pinned revision", async (t) => {
+  const { handlers, modelsDir, requests, progress, installedRecordPath } = hubSetup(t);
+  const result = await handlers._downloadHuggingFaceWhisperFile(trustedEvent, {
+    repo: "ggerganov/whisper.cpp",
+    path: "ggml-base.bin",
+    sha256: "f".repeat(64), // renderer-supplied extras are ignored
+  });
+  assert.equal(result.success, true, result.error);
+  assert.equal(result.model, "base");
+  assert.equal(fs.existsSync(path.join(modelsDir, "ggml-base.bin")), true);
+  assert.deepEqual(
+    fs.readdirSync(modelsDir).filter((f) => f.startsWith(".hub-")),
+    []
+  );
+  assert.ok(requests.some((url) => url.includes(`/resolve/${HUB_SHA}/ggml-base.bin`)));
+  assert.ok(progress.some(([channel, p]) => channel === "whisper-download-progress" && p.type === "complete"));
+  const record = JSON.parse(fs.readFileSync(installedRecordPath, "utf8"));
+  assert.ok(record[JSON.stringify(["whisperModels", "", "base"])]);
+  assert.equal(handlers.whisperManager.currentDownloadProcess, null);
+
+  const again = await handlers._downloadHuggingFaceWhisperFile(trustedEvent, {
+    repo: "ggerganov/whisper.cpp",
+    path: "ggml-base.bin",
+  });
+  assert.equal(again.code, "ALREADY_INSTALLED");
+});
+
+test("Hub download refuses untrusted publishers, mismatched headers and busy slots", async (t) => {
+  const { handlers, modelsDir } = hubSetup(t, { header: TINY });
+  const untrusted = await handlers._downloadHuggingFaceWhisperFile(trustedEvent, {
+    repo: "someone/whisper-ggml",
+    path: "ggml-base.bin",
+  });
+  assert.equal(untrusted.code, "UNTRUSTED_PUBLISHER");
+
+  // File named base, header says tiny: tiny's expected size does not fit base's bytes.
+  const mismatch = await handlers._downloadHuggingFaceWhisperFile(trustedEvent, {
+    repo: "ggerganov/whisper.cpp",
+    path: "ggml-base.bin",
+  });
+  assert.equal(mismatch.success, false);
+  assert.equal(mismatch.code, "SIZE_MISMATCH");
+  assert.deepEqual(fs.readdirSync(modelsDir), []);
+
+  handlers.whisperManager.currentDownloadProcess = { model: "small" };
+  const { handlers: h2 } = hubSetup(t);
+  h2.whisperManager.currentDownloadProcess = { model: "small" };
+  const busy = await h2._downloadHuggingFaceWhisperFile(trustedEvent, {
+    repo: "ggerganov/whisper.cpp",
+    path: "ggml-base.bin",
+  });
+  assert.equal(busy.code, "DOWNLOAD_IN_PROGRESS");
+});

@@ -66,3 +66,24 @@ test("the tray's meeting item is disabled while the org refuses meeting recordin
   assert.equal(meetingItem({ code: "POLICY_MEETING_RECORDING_DISABLED" }).enabled, false);
   assert.equal(meetingItem({ code: "POLICY_UNRESOLVABLE" }).enabled, false);
 });
+
+test("the tray exposes a caption switch only when enabled in settings", async () => {
+  const manager = createTrayManager([]);
+  let enabled = false;
+  let running = false;
+  manager.setCaptionActions({
+    getState: () => ({ enabled, running }),
+    toggle: () => {
+      running = !running;
+    },
+  });
+  const captionItem = () =>
+    manager.buildContextMenuTemplate().find((item) => item.label?.startsWith("accessibility."));
+  assert.equal(captionItem(), undefined);
+  enabled = true;
+  assert.equal(captionItem()?.label, "accessibility.startCaptions");
+  await captionItem().click();
+  assert.equal(captionItem()?.label, "accessibility.stopCaptions");
+  await captionItem().click();
+  assert.equal(captionItem()?.label, "accessibility.startCaptions");
+});

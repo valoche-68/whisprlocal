@@ -62,10 +62,10 @@ function getValidModelNames() {
 }
 
 class ParakeetManager {
-  constructor() {
+  constructor(options) {
     this.currentDownloadProcess = null;
     this.isInitialized = false;
-    this.serverManager = new ParakeetServerManager();
+    this.serverManager = new ParakeetServerManager(options);
   }
 
   getModelsDir() {

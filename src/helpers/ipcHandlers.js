@@ -7,6 +7,8 @@ const {
 const { isLocalModelPolicyRefusal, runLocalModelOperation } = require("./localModelPolicyGate");
 const { rememberInstalledModel } = require("./installedModels");
 const { createAccessibilityModels } = require("../local/accessibilityModels.cjs");
+const { detectWhisperSlotFromFile } = require("./whisperGgmlHeader");
+const huggingFaceWhisperHub = require("./huggingFaceWhisperHub");
 const { OrukeetStreaming, MANAGED_STREAM_OPTIONS } = require("./orukeetStreaming");
 const { connectManagedOrukeet } = require("./orukeetCloudSession");
 const {
@@ -1744,11 +1746,38 @@ class IPCHandlers {
     }
 
     const filePath = picked.filePaths[0];
-    const targetSize =
-      size ||
-      Object.entries(whisperModels).find(
-        ([, model]) => model?.fileName?.toLowerCase() === path.basename(filePath).toLowerCase()
-      )?.[0];
+    // No size chosen: the file's own GGML hyperparameters name its slot, whatever the file
+    // is called. Only a header without them (not a real model) falls back to the file name.
+    let targetSize = size;
+    if (!targetSize) {
+      const detected = await detectWhisperSlotFromFile(filePath, whisperModels);
+      if (detected.status === "match") {
+        targetSize = detected.size;
+      } else if (detected.status === "unsupported") {
+        return {
+          success: false,
+          code: "UNSUPPORTED_WHISPER_VARIANT",
+          reason: detected.reason,
+          error: "This Whisper model is not one of the supported local Whisper models",
+          supportedSizes,
+        };
+      } else {
+        targetSize = Object.entries(whisperModels).find(
+          ([, model]) => model?.fileName?.toLowerCase() === path.basename(filePath).toLowerCase()
+        )?.[0];
+      }
+    } else {
+      // A size chosen by a caller (legacy API) must agree with the file's own header.
+      const detected = await detectWhisperSlotFromFile(filePath, whisperModels);
+      if (detected.status === "match" && detected.size !== size) {
+        return {
+          success: false,
+          code: "SIZE_MISMATCH",
+          error: "This file is a different Whisper model than the one requested",
+          detectedSize: detected.size,
+        };
+      }
+    }
 
     const voicesDir =
       typeof app?.getPath === "function"
@@ -1846,6 +1875,343 @@ class IPCHandlers {
       };
     } finally {
       this._whisperImportsInFlight.delete(targetSize);
+    }
+  }
+
+  // ---- Hugging Face discovery for local Whisper (public Hub API, no token) ----
+
+  _hubDeps() {
+    const downloadUtils = require("./downloadUtils");
+    return {
+      fetchJson: this._hubFetchJson || ((url) => downloadUtils.fetchJson(url)),
+      // First bytes of a file without downloading it: the GGML header names its slot.
+      fetchHead:
+        this._hubFetchHead ||
+        (async (url, bytes) => {
+          const response = await downloadUtils.getAssetDownloadSession().fetch(url, {
+            method: "GET",
+            useSessionCookies: false,
+            headers: { "User-Agent": "WhisprLocal", Range: `bytes=0-${bytes - 1}` },
+          });
+          if (!response.ok) {
+            throw Object.assign(new Error(`HTTP ${response.status}`), {
+              code: "HUB_HTTP_ERROR",
+              statusCode: response.status,
+            });
+          }
+          // A server that ignores Range would send the whole file: stop after the header.
+          const reader = response.body.getReader();
+          const chunks = [];
+          let total = 0;
+          try {
+            while (total < bytes) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              chunks.push(Buffer.from(value));
+              total += value.length;
+            }
+          } finally {
+            await reader.cancel().catch(() => {});
+          }
+          return Buffer.concat(chunks).subarray(0, bytes);
+        }),
+      downloadFile: this._hubDownloadFile || downloadUtils.downloadFile,
+      createDownloadSignal: downloadUtils.createDownloadSignal,
+    };
+  }
+
+  _hubRefusal(error) {
+    if (error?.code === "NETWORK_POLICY")
+      return { success: false, code: "NETWORK_POLICY", error: error.message };
+    if (error?.statusCode === 401 || error?.statusCode === 403 || error?.statusCode === 404)
+      return {
+        success: false,
+        code: "REPO_UNAVAILABLE",
+        error: "This repository is not publicly available",
+      };
+    return {
+      success: false,
+      code: error?.code || "HUB_UNAVAILABLE",
+      error: error?.message || "Hugging Face could not be reached",
+    };
+  }
+
+  _hubInstalledWhisperSizes() {
+    const dir = this.whisperManager?.getModelsDir?.();
+    const models = modelRegistryData?.whisperModels || {};
+    const installed = new Set();
+    if (!dir) return installed;
+    for (const [id, model] of Object.entries(models)) {
+      if (model?.fileName && fs.existsSync(path.join(dir, model.fileName))) installed.add(id);
+    }
+    return installed;
+  }
+
+  async _searchHuggingFaceWhisper(event, query) {
+    if (!isFromWindow(event, this.windowManager?.controlPanelWindow)) {
+      return { success: false, code: "UNAUTHORIZED_WINDOW", error: "Untrusted window" };
+    }
+    const hub = huggingFaceWhisperHub;
+    const normalized = hub.normalizeQuery(query);
+    if (!normalized) {
+      return {
+        success: true,
+        repos: hub.DEFAULT_WHISPER_REPOS.map((id) => ({
+          id,
+          downloads: 0,
+          likes: 0,
+          gated: false,
+          trusted: hub.isTrustedPublisher(id),
+          url: hub.repoPageUrl(id),
+        })),
+      };
+    }
+    try {
+      const url = hub.searchUrl(normalized);
+      assertAllowed(url);
+      const raw = await this._hubDeps().fetchJson(url);
+      return { success: true, repos: hub.parseSearchResults(raw).filter((repo) => !repo.gated) };
+    } catch (error) {
+      return this._hubRefusal(error);
+    }
+  }
+
+  async _listHuggingFaceWhisperFiles(event, repoId) {
+    if (!isFromWindow(event, this.windowManager?.controlPanelWindow)) {
+      return { success: false, code: "UNAUTHORIZED_WINDOW", error: "Untrusted window" };
+    }
+    const hub = huggingFaceWhisperHub;
+    if (!hub.isValidRepoId(repoId)) {
+      return { success: false, code: "INVALID_REPO", error: "Invalid Hugging Face repository" };
+    }
+    try {
+      const url = hub.repoInfoUrl(repoId);
+      assertAllowed(url);
+      const raw = await this._hubDeps().fetchJson(url);
+      const listing = hub.parseRepoFiles(
+        raw,
+        modelRegistryData?.whisperModels || {},
+        this._hubInstalledWhisperSizes()
+      );
+      return { success: true, ...listing };
+    } catch (error) {
+      return this._hubRefusal(error);
+    }
+  }
+
+  // Downloads one Hub file into the Whisper slot its GGML header names. Everything the
+  // renderer sends is re-read from the Hub: only the repo and file path come from it.
+  async _downloadHuggingFaceWhisperFile(event, request) {
+    if (!isFromWindow(event, this.windowManager?.controlPanelWindow)) {
+      return { success: false, code: "UNAUTHORIZED_WINDOW", error: "Untrusted window" };
+    }
+    const hub = huggingFaceWhisperHub;
+    const repoId = request?.repo;
+    const filePath = request?.path;
+    if (!hub.isValidRepoId(repoId) || !hub.isValidFilePath(filePath)) {
+      return { success: false, code: "INVALID_FILE", error: "Invalid Hugging Face file" };
+    }
+    if (!hub.isTrustedPublisher(repoId)) {
+      return {
+        success: false,
+        code: "UNTRUSTED_PUBLISHER",
+        error: "Downloads are limited to trusted Hugging Face publishers",
+      };
+    }
+    const whisperModels = modelRegistryData?.whisperModels || {};
+    const modelsDir = this.whisperManager?.getModelsDir?.();
+    if (!modelsDir || !path.isAbsolute(modelsDir)) {
+      return {
+        success: false,
+        code: "NOT_CONFIGURED",
+        error: "The Whisper model folder is not configured",
+      };
+    }
+    const deps = this._hubDeps();
+    this._whisperImportsInFlight ??= new Set();
+
+    let listing;
+    try {
+      const infoUrl = hub.repoInfoUrl(repoId);
+      assertAllowed(infoUrl);
+      listing = hub.parseRepoFiles(await deps.fetchJson(infoUrl), whisperModels);
+    } catch (error) {
+      return this._hubRefusal(error);
+    }
+    const file = listing.files.find((entry) => entry.path === filePath);
+    if (!file || !file.downloadable || !file.sha256) {
+      return {
+        success: false,
+        code: "UNSUPPORTED_WHISPER_VARIANT",
+        reason: file?.reason || "format",
+        error: "This file cannot be installed as a local Whisper model",
+      };
+    }
+
+    const url = hub.resolveUrl(listing.repo, listing.revision, file.path);
+    let detected;
+    try {
+      assertAllowed(url);
+      const {
+        WHISPER_GGML_HEADER_BYTES,
+        parseWhisperGgmlHeader,
+        classifyWhisperGgmlHeader,
+      } = require("./whisperGgmlHeader");
+      const head = await deps.fetchHead(url, WHISPER_GGML_HEADER_BYTES);
+      detected = classifyWhisperGgmlHeader(parseWhisperGgmlHeader(head), whisperModels);
+    } catch (error) {
+      return this._hubRefusal(error);
+    }
+    if (detected.status !== "match") {
+      return {
+        success: false,
+        code: detected.status === "unknown" ? "INVALID_MODEL" : "UNSUPPORTED_WHISPER_VARIANT",
+        reason: detected.reason,
+        error: "This file is not a supported whisper.cpp GGML model",
+      };
+    }
+    const size = detected.size;
+    const entry = whisperModels[size];
+    if (file.sizeBytes && entry?.expectedSizeBytes) {
+      const ratio = file.sizeBytes / entry.expectedSizeBytes;
+      if (ratio < 0.6 || ratio > 1.4) {
+        return {
+          success: false,
+          code: "SIZE_MISMATCH",
+          error: `This file does not match ${entry.name}`,
+        };
+      }
+    }
+
+    // Same guards as import and the catalog download: one writer per slot, never overwrite.
+    const destination = path.join(modelsDir, entry.fileName);
+    if (
+      this.localModelDownloadStatus?.has?.("whisper", size) ||
+      this.whisperManager?.currentDownloadProcess
+    ) {
+      return {
+        success: false,
+        code: "DOWNLOAD_IN_PROGRESS",
+        error: "A Whisper download is already in progress",
+      };
+    }
+    if (this._whisperImportsInFlight.has(size)) {
+      return {
+        success: false,
+        code: "IMPORT_IN_PROGRESS",
+        error: "An import for this Whisper model is already in progress",
+      };
+    }
+    if (fs.existsSync(destination)) {
+      return {
+        success: false,
+        code: "ALREADY_INSTALLED",
+        model: size,
+        error: `${entry.fileName} is already installed`,
+      };
+    }
+
+    const { signal, abort } = deps.createDownloadSignal();
+    const downloadProcess = {
+      abort,
+      model: size,
+      phase: "progress",
+      percentage: 0,
+      downloadedBytes: 0,
+      totalBytes: file.sizeBytes || 0,
+    };
+    const sendProgress = (payload) =>
+      this.windowManager?.sendToControlPanel?.("whisper-download-progress", payload);
+    const tempPath = path.join(modelsDir, `.hub-${crypto.randomBytes(6).toString("hex")}.bin`);
+
+    this._whisperImportsInFlight.add(size);
+    if (this.whisperManager) this.whisperManager.currentDownloadProcess = downloadProcess;
+    this.localModelDownloadStatus?.start?.("whisper", size);
+    try {
+      await runLocalModelOperation(this.whisperManager, "transcription", size, async () => {
+        const {
+          bindLocalModelDownload,
+          assertLocalModelOperation,
+        } = require("./localModelPolicyGate");
+        const unbindPolicy = bindLocalModelDownload(this.whisperManager, abort);
+        try {
+          await fs.promises.mkdir(modelsDir, { recursive: true });
+          assertLocalModelOperation(this.whisperManager);
+          await deps.downloadFile(url, tempPath, {
+            timeout: 600000,
+            signal,
+            expectedSize: file.sizeBytes || 0,
+            expectedSha256: file.sha256,
+            onProgress: (downloadedBytes, totalBytes) => {
+              downloadProcess.downloadedBytes = downloadedBytes;
+              downloadProcess.totalBytes = totalBytes;
+              downloadProcess.percentage =
+                totalBytes > 0 ? Math.round((downloadedBytes / totalBytes) * 100) : 0;
+              const progress = {
+                type: "progress",
+                model: size,
+                downloaded_bytes: downloadedBytes,
+                total_bytes: totalBytes,
+                percentage: downloadProcess.percentage,
+              };
+              const status = this._updateNativeModelDownloadStatus?.("whisper", size, progress);
+              sendProgress({ ...progress, sequence: status?.sequence });
+            },
+          });
+          // The bytes on disk must say the same as the header probed before the download.
+          const onDisk = await detectWhisperSlotFromFile(tempPath, whisperModels);
+          if (onDisk.status !== "match" || onDisk.size !== size) {
+            throw Object.assign(new Error("Downloaded file is not the expected Whisper model"), {
+              code: "INVALID_MODEL",
+            });
+          }
+          assertLocalModelOperation(this.whisperManager);
+          await fs.promises.chmod(tempPath, 0o600).catch(() => {});
+          // link() never replaces: a file that appeared meanwhile is kept.
+          try {
+            await fs.promises.link(tempPath, destination);
+          } catch (error) {
+            if (error.code === "EEXIST")
+              throw Object.assign(new Error(`${entry.fileName} is already installed`), {
+                code: "ALREADY_INSTALLED",
+              });
+            throw error;
+          }
+        } finally {
+          unbindPolicy();
+        }
+      });
+      rememberInstalledModel("whisperModels", "", size);
+      const status = this.localModelDownloadStatus?.has?.("whisper", size)
+        ? this.localModelDownloadStatus.finish("whisper", size)
+        : null;
+      sendProgress({ type: "complete", model: size, percentage: 100, sequence: status?.sequence });
+      return {
+        success: true,
+        model: size,
+        fileName: entry.fileName,
+        source: { repo: listing.repo, revision: listing.revision, path: file.path },
+      };
+    } catch (error) {
+      const code = error.isAbort ? "DOWNLOAD_CANCELLED" : error.code || "DOWNLOAD_FAILED";
+      const status = this.localModelDownloadStatus?.has?.("whisper", size)
+        ? this.localModelDownloadStatus.finish("whisper", size)
+        : null;
+      sendProgress({
+        type: "error",
+        model: size,
+        error: error.message,
+        code,
+        sequence: status?.sequence,
+      });
+      debugLogger.warn("Hugging Face Whisper download failed", { code, size });
+      return { success: false, code, error: error.message };
+    } finally {
+      await fs.promises.rm(tempPath, { force: true }).catch(() => {});
+      await fs.promises.rm(`${tempPath}.tmp`, { force: true }).catch(() => {});
+      if (this.whisperManager?.currentDownloadProcess === downloadProcess)
+        this.whisperManager.currentDownloadProcess = null;
+      this._whisperImportsInFlight.delete(size);
     }
   }
 
@@ -5131,6 +5497,18 @@ class IPCHandlers {
 
     ipcMain.handle("import-whisper-model", async (event, modelName) => {
       return this._importWhisperModel(event, modelName);
+    });
+
+    ipcMain.handle("hf-whisper-search", async (event, query) => {
+      return this._searchHuggingFaceWhisper(event, query);
+    });
+
+    ipcMain.handle("hf-whisper-list-files", async (event, repoId) => {
+      return this._listHuggingFaceWhisperFiles(event, repoId);
+    });
+
+    ipcMain.handle("hf-whisper-download", async (event, request) => {
+      return this._downloadHuggingFaceWhisperFile(event, request);
     });
 
     ipcMain.handle("delete-whisper-model", async (event, modelName) => {

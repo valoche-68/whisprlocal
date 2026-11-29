@@ -14,6 +14,7 @@ import { ProviderTabs } from "./ui/ProviderTabs";
 import ModelCardList from "./ui/ModelCardList";
 import { DownloadProgressBar } from "./ui/DownloadProgressBar";
 import { ConfirmDialog } from "./ui/dialog";
+import HuggingFaceWhisperBrowser from "./HuggingFaceWhisperBrowser";
 import { useDialogs } from "../hooks/useDialogs";
 import {
   LOCAL_MODELS_CHANGED_EVENT,
@@ -110,14 +111,24 @@ function getWhisperImportErrorMessage(t: TFunction, result: WhisperModelImportRe
           "This file is not a valid whisper.cpp GGML (.bin) model. GGUF and other formats are not supported here.",
       });
     case "SIZE_MISMATCH":
-      return t("transcription.whisperImport.errors.sizeMismatch", {
-        defaultValue: "This file's size does not match the selected Whisper model size.",
+      return t("transcription.whisperImport.errors.sizeMismatchDetected", {
+        defaultValue: "This file's size does not match the Whisper model it claims to be.",
       });
     case "UNKNOWN_WHISPER_SIZE":
-      return t("transcription.whisperImport.errors.unknownSize", {
+      return t("transcription.whisperImport.errors.unrecognized", {
         defaultValue:
-          "Could not match this file name to a registered Whisper size. Choose a model size above or use a standard file name (for example ggml-base.bin).",
+          "Could not recognise this file as a supported Whisper model. Choose an original whisper.cpp GGML (.bin) model file.",
       });
+    case "UNSUPPORTED_WHISPER_VARIANT":
+      return result.reason === "english-only"
+        ? t("transcription.whisperImport.errors.englishOnly", {
+            defaultValue:
+              "English-only (.en) Whisper models are not supported. Choose a multilingual model.",
+          })
+        : t("transcription.whisperImport.errors.unsupportedVariant", {
+            defaultValue:
+              "This Whisper model is not one of the supported sizes (Tiny, Base, Small, Medium, Large v3, Turbo, or their Q5 versions).",
+          });
     case "DOWNLOAD_IN_PROGRESS":
     case "IMPORT_IN_PROGRESS":
       return t("transcription.whisperImport.errors.inProgress", {
@@ -635,7 +646,6 @@ export default function TranscriptionModelPicker({
   // Live truth from the running server; "active" is never inferred from a download
   const [gpuActive, setGpuActive] = useState(false);
   const gpuBackendName = gpuBackend === "cuda" ? "CUDA" : "Vulkan";
-  const [importWhisperSize, setImportWhisperSize] = useState<string>("auto");
   const [isImportingWhisper, setIsImportingWhisper] = useState(false);
   const [whisperImportFeedback, setWhisperImportFeedback] = useState<{
     kind: "success" | "error";
@@ -1070,28 +1080,18 @@ export default function TranscriptionModelPicker({
     [localModels]
   );
 
-  const whisperImportOptions = useMemo(
+  // Import has no size picker: main reads the file's GGML header to find its slot.
+  // The section shows while policy allows at least one Whisper model and one is missing.
+  const canImportWhisper = useMemo(
     () =>
-      Object.entries(WHISPER_MODEL_INFO)
-        .filter(([modelId]) => isLocalModelAllowedByPolicy(policyState, "transcription", modelId))
-        .map(([modelId, info]) => ({
-          id: modelId,
-          name: info.name,
-          size: info.size,
-          fileName: info.fileName,
-          installed: downloadedWhisperIds.has(modelId),
-        })),
+      Object.keys(WHISPER_MODEL_INFO).some(
+        (modelId) =>
+          isLocalModelAllowedByPolicy(policyState, "transcription", modelId) &&
+          !downloadedWhisperIds.has(modelId)
+      ),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the catalog mutates in place; its version is the signal
     [downloadedWhisperIds, policyState, registryVersion]
   );
-
-  useEffect(() => {
-    if (importWhisperSize === "auto") return;
-    const selectedOption = whisperImportOptions.find((option) => option.id === importWhisperSize);
-    if (!selectedOption || selectedOption.installed) {
-      setImportWhisperSize("auto");
-    }
-  }, [importWhisperSize, whisperImportOptions]);
 
   const handleImportWhisperModel = useCallback(async () => {
     if (isImportingWhisper) return;
@@ -1101,8 +1101,7 @@ export default function TranscriptionModelPicker({
     setIsImportingWhisper(true);
     setWhisperImportFeedback(null);
     try {
-      const requestedSize = importWhisperSize === "auto" ? undefined : importWhisperSize;
-      const result = await importApi(requestedSize);
+      const result = await importApi();
       if (!result || result.canceled) {
         return;
       }
@@ -1112,7 +1111,6 @@ export default function TranscriptionModelPicker({
         const importedInfo = WHISPER_MODEL_INFO[result.model];
         const modelLabel = importedInfo?.name || result.model;
         const fileName = result.fileName || importedInfo?.fileName || result.model;
-        setImportWhisperSize("auto");
         setWhisperImportFeedback({
           kind: "success",
           message: t("transcription.whisperImport.success", {
@@ -1137,7 +1135,7 @@ export default function TranscriptionModelPicker({
     } finally {
       setIsImportingWhisper(false);
     }
-  }, [importWhisperSize, isImportingWhisper, refreshLocalModels, t]);
+  }, [isImportingWhisper, refreshLocalModels, t]);
 
   const readGpuStatus = useCallback(async () => {
     try {
@@ -2163,7 +2161,7 @@ export default function TranscriptionModelPicker({
 
           {variant === "settings" &&
             internalLocalProvider === "whisper" &&
-            whisperImportOptions.length > 0 && (
+            canImportWhisper && (
               <div
                 data-testid="whisper-ggml-import"
                 className="rounded-md border border-border bg-surface-1 p-2.5 space-y-2"
@@ -2175,9 +2173,9 @@ export default function TranscriptionModelPicker({
                     })}
                   </p>
                   <p className="text-xs leading-snug text-muted-foreground">
-                    {t("transcription.whisperImport.description", {
+                    {t("transcription.whisperImport.descriptionAuto", {
                       defaultValue:
-                        "Choose a whisper.cpp GGML (.bin) file. Use its original filename for automatic detection or choose a model variant below.",
+                        "Choose a whisper.cpp GGML (.bin) file. The model is recognised from the file itself, whatever its name.",
                     })}
                   </p>
                   <p className="text-xs leading-snug text-muted-foreground/80">
@@ -2190,46 +2188,6 @@ export default function TranscriptionModelPicker({
                   </p>
                 </div>
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                  <Select
-                    value={importWhisperSize}
-                    onValueChange={(value) => {
-                      setImportWhisperSize(value);
-                      setWhisperImportFeedback(null);
-                    }}
-                    disabled={isImportingWhisper}
-                  >
-                    <SelectTrigger
-                      aria-label={t("transcription.whisperImport.sizeLabel", {
-                        defaultValue: "Model size",
-                      })}
-                      className="h-8 text-xs sm:flex-1"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="auto">
-                        {t("transcription.whisperImport.autoDetect", {
-                          defaultValue: "Auto-detect from file name (e.g. ggml-base.bin)",
-                        })}
-                      </SelectItem>
-                      {whisperImportOptions.map((option) => (
-                        <SelectItem key={option.id} value={option.id} disabled={option.installed}>
-                          {option.installed
-                            ? t("transcription.whisperImport.installedOption", {
-                                name: option.name,
-                                fileName: option.fileName,
-                                defaultValue: "{{name}} ({{fileName}}) — Installed",
-                              })
-                            : t("transcription.whisperImport.sizeOption", {
-                                name: option.name,
-                                size: option.size,
-                                fileName: option.fileName,
-                                defaultValue: "{{name}} ({{size}}) — {{fileName}}",
-                              })}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
                   <Button
                     type="button"
                     data-testid="whisper-import-button"
@@ -2259,6 +2217,10 @@ export default function TranscriptionModelPicker({
                 )}
               </div>
             )}
+
+          {variant === "settings" && internalLocalProvider === "whisper" && canImportWhisper && (
+            <HuggingFaceWhisperBrowser onInstalled={() => void refreshLocalModels()} />
+          )}
         </>
       )}
 

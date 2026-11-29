@@ -3,8 +3,33 @@ const { promisify } = require("node:util");
 const run = promisify(execFile);
 
 const RATE = 16_000;
-const FRAME_BYTES = RATE * 2 * 4;
-const MAX_QUEUED_FRAMES = 2;
+const BYTES_PER_SAMPLE = 2;
+const FRAME_MS = 50;
+const FRAME_BYTES = (RATE * BYTES_PER_SAMPLE * FRAME_MS) / 1000;
+const MAX_QUEUED_SEGMENTS = 2;
+const MAX_MERGED_BYTES = RATE * BYTES_PER_SAMPLE * 6;
+
+const DEFAULT_SEGMENTER_OPTIONS = Object.freeze({
+  frameMs: FRAME_MS,
+  preRollMs: 200,
+  trailingSilenceMs: 150,
+  minSpeechMs: 200,
+  minSpeechRms: 30,
+  maxNoiseFloor: 120,
+  shortUtteranceMs: 1200,
+  shortPauseMs: 400,
+  normalPauseMs: 300,
+  softMaxMs: 3000,
+  softPauseMs: 150,
+  hardMaxMs: 4800,
+  busyShortUtteranceMs: 2000,
+  busyShortPauseMs: 550,
+  busyNormalPauseMs: 400,
+  busySoftMaxMs: 4000,
+  busySoftPauseMs: 200,
+  busyHardMaxMs: 5800,
+  valleySearchMs: 1000,
+});
 
 function wav(pcm) {
   const header = Buffer.alloc(44);
@@ -23,17 +48,253 @@ function wav(pcm) {
   return Buffer.concat([header, pcm]);
 }
 
+function frameRms(pcm, offset = 0, byteLength = pcm.length - offset) {
+  const samples = Math.floor(byteLength / BYTES_PER_SAMPLE);
+  if (samples <= 0) return 0;
+  let power = 0;
+  const end = offset + samples * BYTES_PER_SAMPLE;
+  for (let i = offset; i < end; i += BYTES_PER_SAMPLE) {
+    const sample = pcm.readInt16LE(i);
+    power += sample * sample;
+  }
+  return Math.sqrt(power / samples);
+}
+
 function hasAudio(pcm) {
   // Check 100 ms windows so a brief voice segment in an otherwise quiet frame survives.
-  const samples = 1600;
-  for (let offset = 0; offset + samples * 2 <= pcm.length; offset += samples * 2) {
-    let power = 0;
-    for (let i = offset; i < offset + samples * 2; i += 2) {
-      power += pcm.readInt16LE(i) ** 2;
-    }
-    if (power / samples > 30 ** 2) return true;
+  const windowBytes = 1600 * BYTES_PER_SAMPLE;
+  if (pcm.length < windowBytes) {
+    return frameRms(pcm) > 30;
+  }
+  for (let offset = 0; offset + windowBytes <= pcm.length; offset += windowBytes) {
+    if (frameRms(pcm, offset, windowBytes) > 30) return true;
   }
   return false;
+}
+
+function enqueueSegment(
+  queue,
+  pcm,
+  { maxQueued = MAX_QUEUED_SEGMENTS, maxMergedBytes = MAX_MERGED_BYTES } = {}
+) {
+  if (!pcm || pcm.length === 0) return queue;
+  if (queue.length > 0 && queue[queue.length - 1].length + pcm.length <= maxMergedBytes) {
+    queue[queue.length - 1] = Buffer.concat([queue[queue.length - 1], pcm]);
+    return queue;
+  }
+  queue.push(pcm);
+  while (queue.length > maxQueued) queue.shift();
+  return queue;
+}
+
+function createAudioSegmenter(overrides = {}) {
+  const cfg = { ...DEFAULT_SEGMENTER_OPTIONS, ...overrides };
+  const frameMs = cfg.frameMs;
+  const frameBytes = Math.round((RATE * BYTES_PER_SAMPLE * frameMs) / 1000);
+  const toFrames = (ms) => Math.max(1, Math.round(ms / frameMs));
+
+  const preRollFrames = toFrames(cfg.preRollMs);
+  const trailingSilenceFrames = toFrames(cfg.trailingSilenceMs);
+  const minSpeechFrames = toFrames(cfg.minSpeechMs);
+  const shortPauseFrames = toFrames(cfg.shortPauseMs);
+  const normalPauseFrames = toFrames(cfg.normalPauseMs);
+  const softMaxFrames = toFrames(cfg.softMaxMs);
+  const softPauseFrames = toFrames(cfg.softPauseMs);
+  const hardMaxFrames = toFrames(cfg.hardMaxMs);
+  const busyShortPauseFrames = toFrames(cfg.busyShortPauseMs);
+  const busyNormalPauseFrames = toFrames(cfg.busyNormalPauseMs);
+  const busySoftMaxFrames = toFrames(cfg.busySoftMaxMs);
+  const busySoftPauseFrames = toFrames(cfg.busySoftPauseMs);
+  const busyHardMaxFrames = toFrames(cfg.busyHardMaxMs);
+  const valleySearchFrames = toFrames(cfg.valleySearchMs);
+
+  let remainder = Buffer.alloc(0);
+  let preRoll = [];
+  let active = [];
+  let inSpeech = false;
+  let speechFrames = 0;
+  let silenceFrames = 0;
+  let noiseFloor = 25;
+  let speechRms = 0;
+
+  function clearActive(tailSource) {
+    preRoll = tailSource.slice(-preRollFrames).map(({ pcm, rms }) => ({ pcm, rms }));
+    active = [];
+    inSpeech = false;
+    speechFrames = 0;
+    silenceFrames = 0;
+    speechRms = 0;
+  }
+
+  function requiredPauseFrames(busy) {
+    const activeSoftMax = busy ? busySoftMaxFrames : softMaxFrames;
+    if (active.length >= activeSoftMax) {
+      return busy ? busySoftPauseFrames : softPauseFrames;
+    }
+    const speechMs = speechFrames * frameMs;
+    const shortLimitMs = busy ? cfg.busyShortUtteranceMs : cfg.shortUtteranceMs;
+    if (speechMs < shortLimitMs) {
+      return busy ? busyShortPauseFrames : shortPauseFrames;
+    }
+    return busy ? busyNormalPauseFrames : normalPauseFrames;
+  }
+
+  function emitPauseSegment() {
+    if (speechFrames < minSpeechFrames) {
+      clearActive(active);
+      return null;
+    }
+    const trim = Math.max(0, silenceFrames - trailingSilenceFrames);
+    const emitted = active.slice(0, active.length - trim);
+    const tail = active;
+    clearActive(tail);
+    return emitted.length ? Buffer.concat(emitted.map((frame) => frame.pcm)) : null;
+  }
+
+  function splitAtValley() {
+    const minSearchStart = Math.min(active.length - 1, preRollFrames + minSpeechFrames);
+    const searchStart = Math.max(minSearchStart, active.length - valleySearchFrames);
+    let splitIdx = active.length - 1;
+    let lowestRms = active[splitIdx].rms;
+    for (let i = active.length - 2; i >= searchStart; i--) {
+      if (active[i].rms < lowestRms) {
+        lowestRms = active[i].rms;
+        splitIdx = i;
+      }
+    }
+
+    const emitted = active.slice(0, splitIdx + 1);
+    const carry = active.slice(splitIdx + 1);
+    const emittedSpeech = emitted.reduce((count, frame) => count + (frame.voiced ? 1 : 0), 0);
+
+    let carrySpeech = 0;
+    let carryRms = 0;
+    for (const frame of carry) {
+      if (frame.voiced) {
+        carrySpeech += 1;
+        carryRms = carryRms ? carryRms * 0.85 + frame.rms * 0.15 : frame.rms;
+      }
+    }
+    if (carrySpeech > 0) {
+      let trailing = 0;
+      for (let i = carry.length - 1; i >= 0 && !carry[i].voiced; i--) trailing += 1;
+      active = carry;
+      inSpeech = true;
+      speechFrames = carrySpeech;
+      silenceFrames = trailing;
+      speechRms = carryRms;
+      preRoll = [];
+    } else {
+      clearActive(carry.length ? carry : emitted);
+    }
+
+    if (emittedSpeech < minSpeechFrames) return null;
+    return Buffer.concat(emitted.map((frame) => frame.pcm));
+  }
+
+  function processFrame(pcm, busy) {
+    const rms = frameRms(pcm);
+    const speechThreshold = Math.max(cfg.minSpeechRms, noiseFloor * 2.2);
+
+    if (!inSpeech) {
+      if (rms <= speechThreshold) {
+        if (rms < noiseFloor) {
+          noiseFloor = noiseFloor * 0.7 + rms * 0.3;
+        } else {
+          noiseFloor = Math.min(cfg.maxNoiseFloor, noiseFloor * 0.98 + rms * 0.02);
+        }
+        preRoll.push({ pcm, rms });
+        if (preRoll.length > preRollFrames) preRoll.shift();
+        return null;
+      }
+      inSpeech = true;
+      active = preRoll.map((entry) => ({ ...entry, voiced: false }));
+      preRoll = [];
+      active.push({ pcm, rms, voiced: true });
+      speechFrames = 1;
+      silenceFrames = 0;
+      speechRms = rms;
+      return null;
+    }
+
+    const activeSoftMax = busy ? busySoftMaxFrames : softMaxFrames;
+    const activeHardMax = busy ? busyHardMaxFrames : hardMaxFrames;
+    const silenceThreshold = Math.max(cfg.minSpeechRms, noiseFloor * 1.8);
+    const dipThreshold =
+      active.length >= activeSoftMax
+        ? Math.max(silenceThreshold, speechRms * 0.14)
+        : silenceThreshold;
+    const voiced = rms > dipThreshold;
+
+    active.push({ pcm, rms, voiced });
+    if (voiced) {
+      speechFrames += 1;
+      silenceFrames = 0;
+      speechRms = speechRms ? speechRms * 0.85 + rms * 0.15 : rms;
+    } else {
+      silenceFrames += 1;
+      if (rms < noiseFloor) noiseFloor = noiseFloor * 0.7 + rms * 0.3;
+    }
+
+    if (silenceFrames >= requiredPauseFrames(busy)) {
+      return emitPauseSegment();
+    }
+    if (active.length >= activeHardMax) {
+      return splitAtValley();
+    }
+    return null;
+  }
+
+  function push(chunk, { busy = false } = {}) {
+    if (!chunk || chunk.length === 0) return [];
+    const data = remainder.length > 0 ? Buffer.concat([remainder, chunk]) : chunk;
+    const emitted = [];
+    let offset = 0;
+    while (offset + frameBytes <= data.length) {
+      // Copy into a compact frame buffer so we do not retain large stream slabs.
+      const frame = Buffer.allocUnsafe(frameBytes);
+      data.copy(frame, 0, offset, offset + frameBytes);
+      offset += frameBytes;
+      const segment = processFrame(frame, busy);
+      if (segment) emitted.push(segment);
+    }
+    remainder = offset < data.length ? Buffer.from(data.subarray(offset)) : Buffer.alloc(0);
+    return emitted;
+  }
+
+  function flushIfReady({ busy = false } = {}) {
+    if (!inSpeech) return null;
+    if (silenceFrames >= requiredPauseFrames(busy)) {
+      return emitPauseSegment();
+    }
+    const activeHardMax = busy ? busyHardMaxFrames : hardMaxFrames;
+    if (active.length >= activeHardMax) {
+      return splitAtValley();
+    }
+    return null;
+  }
+
+  function flush() {
+    if (!inSpeech || speechFrames < minSpeechFrames) {
+      reset();
+      return null;
+    }
+    const out = Buffer.concat(active.map((frame) => frame.pcm));
+    reset();
+    return out;
+  }
+
+  function reset() {
+    remainder = Buffer.alloc(0);
+    preRoll = [];
+    active = [];
+    inSpeech = false;
+    speechFrames = 0;
+    silenceFrames = 0;
+    speechRms = 0;
+  }
+
+  return { push, flushIfReady, flush, reset };
 }
 
 async function listMonitors(options = {}) {
@@ -63,12 +324,11 @@ async function captureMonitor({ signal, onAudio, onError, paused, output }) {
       "--rate=" + RATE,
       "--channels=1",
       "--format=s16le",
-      "--latency-msec=100",
+      "--latency-msec=50",
     ],
     { stdio: ["ignore", "pipe", "pipe"], signal }
   );
-  let frame = Buffer.allocUnsafe(FRAME_BYTES);
-  let filled = 0;
+  const segmenter = createAudioSegmenter();
   let queue = [];
   let draining = null;
   let stderr = "";
@@ -93,8 +353,12 @@ async function captureMonitor({ signal, onAudio, onError, paused, output }) {
 
   async function drain() {
     try {
-      while (queue.length && !signal.aborted) {
-        const next = queue.shift();
+      while (!signal.aborted) {
+        let next = queue.shift();
+        if (!next) {
+          next = segmenter.flushIfReady({ busy: false });
+          if (!next) break;
+        }
         if (!paused()) await onAudio(wav(next));
       }
     } catch (error) {
@@ -105,26 +369,20 @@ async function captureMonitor({ signal, onAudio, onError, paused, output }) {
   child.stdout.on("data", (chunk) => {
     if (signal.aborted) return;
     if (paused()) {
-      filled = 0;
+      segmenter.reset();
       queue = [];
       return;
     }
-    for (let offset = 0; offset < chunk.length;) {
-      const count = Math.min(chunk.length - offset, FRAME_BYTES - filled);
-      filled += chunk.copy(frame, filled, offset, offset + count);
-      offset += count;
-      if (filled !== FRAME_BYTES) continue;
-      if (hasAudio(frame)) {
-        queue.push(frame);
-        if (queue.length > MAX_QUEUED_FRAMES) queue.shift();
-      }
-      frame = Buffer.allocUnsafe(FRAME_BYTES);
-      filled = 0;
+    const busy = draining !== null || queue.length > 0;
+    const segments = segmenter.push(chunk, { busy });
+    for (const segment of segments) {
+      if (hasAudio(segment)) enqueueSegment(queue, segment);
     }
-    if (queue.length && !draining)
+    if (queue.length && !draining) {
       draining = drain().finally(() => {
         draining = null;
       });
+    }
   });
   let spawned = false;
   child.on("error", (error) => {
@@ -148,4 +406,13 @@ async function captureMonitor({ signal, onAudio, onError, paused, output }) {
   };
 }
 
-module.exports = { captureMonitor, listMonitors, hasAudio, wav };
+module.exports = {
+  captureMonitor,
+  listMonitors,
+  hasAudio,
+  wav,
+  frameRms,
+  createAudioSegmenter,
+  enqueueSegment,
+  DEFAULT_SEGMENTER_OPTIONS,
+};

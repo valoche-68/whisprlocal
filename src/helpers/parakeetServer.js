@@ -58,8 +58,8 @@ async function mapWithConcurrency(items, limit, fn) {
 }
 
 class ParakeetServerManager {
-  constructor() {
-    this.wsServer = new ParakeetWsServer();
+  constructor(options) {
+    this.wsServer = new ParakeetWsServer(options);
     this.dictionaryProvider = () => [];
     this.hotwordsRefreshTimer = null;
   }

@@ -1069,7 +1069,7 @@ class WhisperServerManager extends EventEmitter {
     });
 
     // signal is optional; only cancellable uploads pass one.
-    const { language, initialPrompt, signal, skipDecoderThresholds } = options;
+    const { language, initialPrompt, signal, skipDecoderThresholds, includeLanguage } = options;
     if (signal?.aborted) throw createAbortError("whisper-server transcription cancelled");
 
     // whisper.cpp wants 16 kHz mono PCM16; a renderer PCM tap delivers exactly that.
@@ -1128,8 +1128,15 @@ class WhisperServerManager extends EventEmitter {
     parts.push(
       `--${boundary}\r\n` +
         `Content-Disposition: form-data; name="response_format"\r\n\r\n` +
-        `json\r\n`
+        `${includeLanguage && !this.isRemote ? "verbose_json" : "json"}\r\n`
     );
+    if (includeLanguage && !this.isRemote) {
+      // Live captions need language metadata without the per-token timing payload.
+      parts.push(
+        `--${boundary}\r\nContent-Disposition: form-data; name="token_timestamps"\r\n\r\nfalse\r\n`,
+        `--${boundary}\r\nContent-Disposition: form-data; name="no_language_probabilities"\r\n\r\ntrue\r\n`
+      );
+    }
     parts.push(`--${boundary}--\r\n`);
 
     const bodyParts = parts.map((part) => (typeof part === "string" ? Buffer.from(part) : part));

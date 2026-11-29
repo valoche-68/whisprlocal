@@ -72,6 +72,9 @@ test("Whisper local settings picker shows GGML .bin import UI with GGUF-unsuppor
   assert.match(whisperMarkup, /data-testid="whisper-import-button"/);
   assert.match(whisperMarkup, /GGML \(\.bin\)/);
   assert.match(whisperMarkup, /GGUF/);
+  // No size/variant dropdown: the main process reads the model from the file's header.
+  const importSection = whisperMarkup.slice(whisperMarkup.indexOf('data-testid="whisper-ggml-import"'));
+  assert.doesNotMatch(importSection.slice(0, 4000), /role="combobox"|Detect from filename|Auto-detect/);
 
   const nvidiaMarkup = renderToStaticMarkup(
     React.createElement(

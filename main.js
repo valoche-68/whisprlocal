@@ -514,7 +514,6 @@ function initializeDeferredManagers() {
   if (process.platform !== "darwin") {
     clipboardManager.preWarmAccessibility();
   }
-  trayManager = new TrayManager();
   globeKeyManager = new GlobeKeyManager({
     // Lets the listener put the user's macOS Globe action back after a crash.
     preferenceStatePath: path.join(app.getPath("userData"), "globe-preference-state.json"),
@@ -615,6 +614,7 @@ async function startApp() {
   // failure before the whisper pre-warm below resolves its GPU backend.
   resetWhisperGpuFailureOnUpgrade(environmentManager);
   registerSidecars();
+  trayManager = new TrayManager();
   if (process.platform === "linux") {
     try {
       const disposeAccessibility = await require("./src/local/accessibility.cjs").installAccessibility({

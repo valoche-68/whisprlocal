@@ -377,6 +377,46 @@ test("a legacy explicit size must agree with the file header", async (t) => {
 });
 
 const HUB_SHA = "c".repeat(40);
+
+test("the shared explorer resolves links and serves filtered discovery to the control panel", async (t) => {
+  const { handlers } = setup(t);
+  const requests = [];
+  handlers._hubFetchJson = async (url) => {
+    requests.push(new URL(url));
+    return [
+      { id: "ggerganov/whisper.cpp", siblings: [{ rfilename: "ggml-base.bin" }] },
+      { id: "other/speech", siblings: [{ rfilename: "speech.gguf" }] },
+    ];
+  };
+  const link = `https://huggingface.co/ggerganov/whisper.cpp/blob/${HUB_SHA}/ggml-base.bin`;
+  assert.equal(
+    (await handlers._handleHuggingFaceModels({}, "search", "whisper", link)).code,
+    "UNAUTHORIZED_WINDOW"
+  );
+  assert.deepEqual(
+    await handlers._handleHuggingFaceModels(trustedEvent, "search", "whisper", link),
+    {
+      success: true,
+      repo: "ggerganov/whisper.cpp",
+      path: "ggml-base.bin",
+      revision: HUB_SHA,
+    }
+  );
+  assert.equal(requests.length, 0);
+  const search = await handlers._handleHuggingFaceModels(
+    trustedEvent,
+    "search",
+    "whisper",
+    "whisper",
+    "created"
+  );
+  assert.deepEqual(
+    search.repos.map((repo) => repo.id),
+    ["ggerganov/whisper.cpp"]
+  );
+  assert.equal(requests[0].searchParams.get("sort"), "createdAt");
+});
+
 function hubSetup(t, { header = BASE, siblings } = {}) {
   const ctx = setup(t);
   const sizeBytes = registryData.whisperModels.base.expectedSizeBytes;
@@ -429,7 +469,10 @@ test("Hub search and listing need the control panel and use only huggingface.co"
   assert.equal(requests.length, 0, "the default list needs no network");
   const search = await handlers._searchHuggingFaceWhisper(trustedEvent, "large");
   assert.equal(search.success, true);
-  const listing = await handlers._listHuggingFaceWhisperFiles(trustedEvent, "ggerganov/whisper.cpp");
+  const listing = await handlers._listHuggingFaceWhisperFiles(
+    trustedEvent,
+    "ggerganov/whisper.cpp"
+  );
   assert.equal(listing.success, true);
   assert.equal(listing.files[0].slot, "base");
   assert.ok(requests.every((url) => new URL(url).origin === "https://huggingface.co"));
@@ -454,7 +497,11 @@ test("Hub download installs into the slot the header names, at a pinned revision
     []
   );
   assert.ok(requests.some((url) => url.includes(`/resolve/${HUB_SHA}/ggml-base.bin`)));
-  assert.ok(progress.some(([channel, p]) => channel === "whisper-download-progress" && p.type === "complete"));
+  assert.ok(
+    progress.some(
+      ([channel, p]) => channel === "whisper-download-progress" && p.type === "complete"
+    )
+  );
   const record = JSON.parse(fs.readFileSync(installedRecordPath, "utf8"));
   assert.ok(record[JSON.stringify(["whisperModels", "", "base"])]);
   assert.equal(handlers.whisperManager.currentDownloadProcess, null);

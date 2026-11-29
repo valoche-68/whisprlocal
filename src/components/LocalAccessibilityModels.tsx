@@ -3,6 +3,8 @@ import { useTranslation } from "react-i18next";
 import { Button } from "./ui/button";
 import { ModelCard, type ModelCardOption } from "./ui/ModelCardList";
 import { ProviderTabs } from "./ui/ProviderTabs";
+import { ProviderIcon } from "./ui/ProviderIcon";
+import { openExternalLink } from "../utils/externalLinks";
 import { SectionHeader } from "./ui/SettingsSection";
 import { Languages, Loader2, Mic, Upload } from "./icons";
 
@@ -12,6 +14,7 @@ export type AccessibilityModel = {
   installed: boolean;
   attribution?: string;
   license?: string;
+  sourceUrl?: string;
   sizeBytes?: number;
   size?: string;
   description?: string;
@@ -114,6 +117,7 @@ export function AccessibilityModelPicker({
     browsedGroup && groups.some(([group]) => group === browsedGroup) ? browsedGroup : selectedGroup;
   const visible = groups.length > 1 ? (groups.find(([g]) => g === activeGroup)?.[1] ?? []) : list;
   const selected = list.find(({ id }) => id === selectedId);
+  const sourceUrl = selected?.sourceUrl;
 
   const handleDownload = (id: string) => {
     if (!busy) onDownload(id);
@@ -142,9 +146,15 @@ export function AccessibilityModelPicker({
             }))}
             selectedId={activeGroup ?? ""}
             onSelect={setBrowsedGroup}
-            renderIcon={() =>
+            renderIcon={(providerId) =>
               kind === "recognition" ? (
-                <Mic size={12} aria-hidden="true" />
+                providerId === OTHER_GROUP ? (
+                  <Mic size={14} aria-hidden="true" />
+                ) : (
+                  <span aria-hidden="true">
+                    <ProviderIcon provider={providerId.toLowerCase()} className="size-4 shrink-0" />
+                  </span>
+                )
               ) : (
                 <Languages size={12} aria-hidden="true" />
               )
@@ -207,6 +217,15 @@ export function AccessibilityModelPicker({
         <p className="mt-2 text-xs text-muted-foreground">
           {[selected.attribution, selected.license].filter(Boolean).join(" · ")}
         </p>
+      )}
+      {sourceUrl && (
+        <button
+          type="button"
+          className="mt-2 text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+          onClick={() => openExternalLink(sourceUrl)}
+        >
+          {t("accessibility.voiceSource", { defaultValue: "Voice credits and license" })}
+        </button>
       )}
       {selectedId && !selected?.installed && (
         <p className="mt-2 text-xs text-muted-foreground">

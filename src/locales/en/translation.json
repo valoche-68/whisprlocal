@@ -7230,6 +7230,67 @@
     "localOperations": "Available: notes, folders, dictionary, snippets, transcription history and local audio-file transcription. Changes made by an MCP client affect your local data.",
     "serverToken": "Server token (optional)"
   },
+  "huggingFaceBrowser": {
+    "open": "Browse models",
+    "placeholder": "Model name, repository or Hugging Face link",
+    "loadingResults": "Searching Hugging Face…",
+    "loadingFiles": "Loading files…",
+    "downloading": "Downloading…",
+    "downloadingPercent": "Downloading… {{percentage}}%",
+    "resultsLabel": "Repositories",
+    "detailsLabel": "Model files",
+    "noFiles": "This repository has no compatible files.",
+    "selectRepo": "Choose a repository to see its model files.",
+    "partialResults": "Parameter filters apply to results with published counts. Refine your search to see other models.",
+    "parameterCount": "{{count}} params",
+    "created": "Created {{date}}",
+    "updated": "Updated {{date}}",
+    "revision": "Revision {{revision}}",
+    "gated": "Account required",
+    "sort": {
+      "label": "Sort by",
+      "trending": "Trending",
+      "likes": "Most liked",
+      "popular": "Most downloaded",
+      "created": "Recently created",
+      "recent": "Recently updated",
+      "largest": "Most parameters",
+      "smallest": "Fewest parameters"
+    },
+    "parameters": {
+      "label": "Parameters",
+      "any": "Any size",
+      "small": "Under 3B",
+      "medium": "3–8B",
+      "large": "Over 8B"
+    },
+    "kinds": {
+      "whisper": {
+        "title": "Speech recognition models",
+        "description": "Explore public Whisper GGML (.bin) models."
+      },
+      "translation": {
+        "title": "Translation models",
+        "description": "Explore public GGUF text models for local translation."
+      },
+      "voice": {
+        "title": "Read-aloud voices",
+        "description": "Explore public Piper ONNX voices."
+      }
+    },
+    "errors": {
+      "alreadyInstalled": "This model is already installed.",
+      "invalidLink": "Paste a public Hugging Face model link or search by name.",
+      "unsupported": "Choose a file compatible with this category."
+    },
+    "reasons": {
+      "unsupported": "Requires another model format or engine"
+    },
+    "downloads": "Downloads {{formatted}}",
+    "likes": "Likes {{formatted}}",
+    "filterFiles": "Filter files by name or language",
+    "noMatchingFiles": "No files match this filter."
+  },
   "accessibility": {
     "spanish": "Spanish",
     "portuguese": "Portuguese",
@@ -7250,7 +7311,7 @@
     "moveCaptions": "Drag to move captions",
     "waiting": "Listening to system audio…",
     "enableCaptions": "Allow live captions",
-    "enableSpeech": "Enable reading and its shortcut",
+    "enableSpeech": "Enable read aloud",
     "inputLanguage": "Source language",
     "outputLanguage": "Output language",
     "auto": "Automatic",
@@ -7259,6 +7320,7 @@
     "english": "English",
     "recognition": "Speech recognition model",
     "translator": "Translation model",
+    "voiceSource": "Voice credits and license",
     "voice": "Voice",
     "notInstalled": "Not downloaded",
     "download": "Download",
@@ -7266,10 +7328,7 @@
     "working": "Working…",
     "import_recognition": "Import a .bin file",
     "import_translation": "Import a .gguf file",
-    "browseTranslationModels": "Browse translation GGUF models on Hugging Face",
     "import_voice": "Import a .onnx voice and its adjacent .onnx.json",
-    "shortcut": "Global shortcut",
-    "save": "Save",
     "engineReady": "Piper TTS is available.",
     "engineMissing": "Install Piper TTS, then choose its executable.",
     "chooseEngine": "Choose Piper TTS",
@@ -7277,6 +7336,9 @@
     "stopCaptions": "Stop captions",
     "startCaptions": "Start captions",
     "enableFirst": "Enable this feature in Settings.",
+    "readAloudShortcut": "Read aloud",
+    "readAloudShortcutDescription": "Record a shortcut to read the text selected in another application.",
+    "readAloudShortcutNeedsKey": "Use a keyboard shortcut with a non-modifier key.",
     "selectHint": "Select text in another app and press {{shortcut}}.",
     "text": "Text to read",
     "stopSpeech": "Stop reading",

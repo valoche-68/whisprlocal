@@ -15,6 +15,13 @@ const DEFAULT_WHISPER_REPOS = Object.freeze(["ggerganov/whisper.cpp"]);
 const MAX_SEARCH_RESULTS = 20;
 const MAX_QUERY_LENGTH = 80;
 const MAX_FILES = 200;
+const HUB_SORT_FIELDS = Object.freeze({
+  trending: "trendingScore",
+  likes: "likes",
+  popular: "downloads",
+  created: "createdAt",
+  recent: "lastModified",
+});
 const NAME_PART = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,94}[A-Za-z0-9])?$/;
 const REVISION = /^[a-f0-9]{40}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -55,10 +62,16 @@ function searchUrl(query) {
   return `${HUB_ORIGIN}/api/models?${params}`;
 }
 
-function repoInfoUrl(repoId) {
+function repoInfoUrl(repoId, revision) {
   if (!isValidRepoId(repoId)) throw hubError("INVALID_REPO", "Invalid Hugging Face repository");
+  if (
+    revision !== undefined &&
+    (typeof revision !== "string" || !NAME_PART.test(revision) || revision.includes(".."))
+  )
+    throw hubError("INVALID_REVISION", "Invalid Hugging Face revision");
   const [owner, name] = repoId.split("/");
-  return `${HUB_ORIGIN}/api/models/${encodeURIComponent(owner)}/${encodeURIComponent(name)}?blobs=true`;
+  const version = revision ? `/revision/${encodeURIComponent(revision)}` : "";
+  return `${HUB_ORIGIN}/api/models/${encodeURIComponent(owner)}/${encodeURIComponent(name)}${version}?blobs=true`;
 }
 
 function resolveUrl(repoId, revision, filePath) {
@@ -80,6 +93,101 @@ function normalizeQuery(query) {
     .replace(/[\u0000-\u001f\u007f]/g, " ")
     .trim()
     .slice(0, MAX_QUERY_LENGTH);
+}
+
+function parseHubQuery(query) {
+  const input = typeof query === "string" ? query.trim() : "";
+  if (isValidRepoId(input)) return { repo: input };
+  const looksLikeLink = /^(?:[\w+.-]+:\/\/|(?:www\.)?huggingface\.co\/)/i.test(input);
+  if (!looksLikeLink) return { query: normalizeQuery(input) };
+  try {
+    if (input.length > 1024) throw new Error("URL too long");
+    const url = new URL(/^https:\/\//i.test(input) ? input : `https://${input}`);
+    if (url.origin !== HUB_ORIGIN || url.username || url.password)
+      throw new Error("Invalid origin");
+    const [owner, name, view, revision, ...file] = url.pathname
+      .replace(/^\/|\/$/g, "")
+      .split("/")
+      .map(decodeURIComponent);
+    const repo = `${owner}/${name ?? ""}`;
+    if (!isValidRepoId(repo)) throw new Error("Invalid repository");
+    if (!view) return { repo };
+    if (
+      !["tree", "blob", "resolve"].includes(view) ||
+      !NAME_PART.test(revision ?? "") ||
+      revision.includes("..")
+    )
+      throw new Error("Invalid revision");
+    const filePath = file.join("/");
+    if (
+      (file.length && !file.every((part) => NAME_PART.test(part) && !part.includes(".."))) ||
+      (view !== "tree" && !isValidFilePath(filePath))
+    )
+      throw new Error("Invalid file path");
+    return { repo, revision, ...(view !== "tree" && { path: filePath }) };
+  } catch {
+    throw hubError("INVALID_LINK", "Enter a public Hugging Face model link or repository name.");
+  }
+}
+
+function discoveryUrl(query, sort) {
+  const params = new URLSearchParams({
+    search: query || "ggml",
+    pipeline_tag: "automatic-speech-recognition",
+    limit: "48",
+    sort: HUB_SORT_FIELDS[sort] ?? HUB_SORT_FIELDS.trending,
+    direction: "-1",
+  });
+  for (const field of [
+    "siblings",
+    "gated",
+    "private",
+    "disabled",
+    "downloads",
+    "likes",
+    "createdAt",
+    "lastModified",
+  ])
+    params.append("expand[]", field);
+  return `${HUB_ORIGIN}/api/models?${params}`;
+}
+
+function discoverWhisperRepos(raw, whisperModels) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  return raw
+    .flatMap((item) => {
+      const id = item?.id;
+      const files = item?.siblings;
+      if (
+        !isValidRepoId(id) ||
+        seen.has(id) ||
+        item.gated ||
+        item.private ||
+        item.disabled ||
+        !Array.isArray(files) ||
+        !files.some(
+          (file) =>
+            isValidFilePath(file?.rfilename) &&
+            file.rfilename.toLowerCase().endsWith(".bin") &&
+            guessSlotFromFileName(file.rfilename, whisperModels).status !== "unsupported"
+        )
+      )
+        return [];
+      seen.add(id);
+      return [
+        {
+          id,
+          url: repoPageUrl(id),
+          downloads: Number.isFinite(item.downloads) ? item.downloads : undefined,
+          likes: Number.isFinite(item.likes) ? item.likes : undefined,
+          createdAt: typeof item.createdAt === "string" ? item.createdAt : undefined,
+          lastModified: typeof item.lastModified === "string" ? item.lastModified : undefined,
+          trusted: isTrustedPublisher(id),
+        },
+      ];
+    })
+    .slice(0, MAX_SEARCH_RESULTS);
 }
 
 // A file name hint only (the header decides at download time): ggml-<family>[.en][-q…].bin
@@ -196,6 +304,9 @@ module.exports = {
   isValidFilePath,
   isTrustedPublisher,
   normalizeQuery,
+  parseHubQuery,
+  discoveryUrl,
+  discoverWhisperRepos,
   searchUrl,
   repoInfoUrl,
   resolveUrl,

@@ -32,6 +32,59 @@ test("rejects repo ids, revisions and paths that could leave the repository", ()
     assert.equal(hub.isValidFilePath(bad), false, bad);
 });
 
+test("opens pasted Hugging Face repositories and links to an exact revision and file", () => {
+  assert.deepEqual(hub.parseHubQuery("whisper small"), { query: "whisper small" });
+  assert.deepEqual(hub.parseHubQuery("ggerganov/whisper.cpp"), { repo: "ggerganov/whisper.cpp" });
+  assert.deepEqual(hub.parseHubQuery("huggingface.co/rhasspy/piper-voices/tree/v1.0.0"), {
+    repo: "rhasspy/piper-voices",
+    revision: "v1.0.0",
+  });
+  assert.deepEqual(
+    hub.parseHubQuery(
+      `https://huggingface.co/ggerganov/whisper.cpp/blob/${SHA}/ggml-base.bin?download=true`
+    ),
+    { repo: "ggerganov/whisper.cpp", revision: SHA, path: "ggml-base.bin" }
+  );
+  for (const bad of [
+    "http://huggingface.co/author/model",
+    "https://huggingface.co.example.com/author/model",
+    "https://evil@huggingface.co/author/model",
+    "https://huggingface.co/author/model/blob/main/folder%2Fmain.bin",
+    "https://huggingface.co/spaces/owner/model",
+  ])
+    assert.throws(() => hub.parseHubQuery(bad), { code: "INVALID_LINK" });
+});
+
+test("speech discovery preserves Hub sorting and requires matching GGML file metadata", () => {
+  const fields = {
+    trending: "trendingScore",
+    likes: "likes",
+    popular: "downloads",
+    created: "createdAt",
+    recent: "lastModified",
+  };
+  for (const [sort, field] of Object.entries(fields)) {
+    const params = new URL(hub.discoveryUrl("whisper", sort)).searchParams;
+    assert.equal(params.get("sort"), field);
+    assert.ok(params.getAll("expand[]").includes("siblings"));
+  }
+  const siblings = [{ rfilename: "ggml-base.bin" }];
+  assert.deepEqual(
+    hub
+      .discoverWhisperRepos(
+        [
+          { id: "someone/whisper-ggml", siblings },
+          { id: "someone/gguf", siblings: [{ rfilename: "speech.gguf" }] },
+          { id: "secret/whisper", gated: "auto", siblings },
+          { id: "ggerganov/whisper.cpp", siblings },
+        ],
+        MODELS
+      )
+      .map((repo) => repo.id),
+    ["someone/whisper-ggml", "ggerganov/whisper.cpp"]
+  );
+});
+
 test("trust follows the registry's Hugging Face publisher list", () => {
   assert.equal(hub.isTrustedPublisher("ggerganov/whisper.cpp"), true);
   assert.equal(hub.isTrustedPublisher("someone/whisper-ggml"), false);

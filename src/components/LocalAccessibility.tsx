@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowUpDown } from "./icons";
 import { LOCAL_MODELS_CHANGED_EVENT } from "../hooks/useModelDownload";
-import { openExternalLink } from "../utils/externalLinks";
+import { formatHotkeyLabel } from "../utils/hotkeys";
 import { Button } from "./ui/button";
 import { SettingsPanel, SettingsPanelRow, SettingsRow } from "./ui/SettingsSection";
 import { Textarea } from "./ui/textarea";
@@ -164,7 +164,6 @@ export default function LocalAccessibility({
   const [error, setError] = useState("");
   const [pending, setPending] = useState("");
   const [text, setText] = useState("");
-  const [shortcut, setShortcut] = useState("");
   const captions = mode === "captions";
   const snapshotRef = useRef<Snapshot | undefined>(undefined);
   snapshotRef.current = snapshot;
@@ -180,7 +179,6 @@ export default function LocalAccessibility({
       .then((data) => {
         if (!active) return;
         setSnapshot(data);
-        setShortcut(data.settings.shortcut);
       })
       .catch((reason) => {
         if (active) setError(reason.message);
@@ -315,33 +313,17 @@ export default function LocalAccessibility({
             onImport={() => runModel(kind, "import", undefined, key)}
           />
         </SettingsPanelRow>
-        {kind === "recognition" && (
-          <SettingsPanelRow>
-            <HuggingFaceWhisperBrowser
-              testIdPrefix="captions-hf-whisper"
-              onInstalled={() =>
-                void request<ModelLists>("models").then(setModels, (reason: Error) =>
-                  setError(reason.message)
-                )
-              }
-            />
-          </SettingsPanelRow>
-        )}
-        {kind === "translation" && (
-          <SettingsPanelRow>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() =>
-                openExternalLink(
-                  "https://huggingface.co/models?pipeline_tag=translation&library=gguf&sort=downloads"
-                )
-              }
-            >
-              {t("accessibility.browseTranslationModels")}
-            </Button>
-          </SettingsPanelRow>
-        )}
+        <SettingsPanelRow>
+          <HuggingFaceWhisperBrowser
+            kind={kind === "recognition" ? "whisper" : kind}
+            testIdPrefix={`${mode}-hf-${kind}`}
+            onInstalled={() =>
+              void request<ModelLists>("models").then(setModels, (reason: Error) =>
+                setError(reason.message)
+              )
+            }
+          />
+        </SettingsPanelRow>
       </SettingsPanel>
     );
   }
@@ -424,28 +406,6 @@ export default function LocalAccessibility({
                 </Field>
               </SettingsPanelRow>
             )}
-            {!captions && (
-              <SettingsPanelRow>
-                <Field label={t("accessibility.shortcut")}>
-                  <div className="flex items-center gap-2">
-                    <input
-                      value={shortcut}
-                      onChange={(event) => setShortcut(event.target.value)}
-                      className={inputClass}
-                      spellCheck={false}
-                    />
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={!!pending || shortcut === settings.shortcut}
-                      onClick={() => void save("shortcut", shortcut)}
-                    >
-                      {t("accessibility.save")}
-                    </Button>
-                  </div>
-                </Field>
-              </SettingsPanelRow>
-            )}
           </SettingsPanel>
           {captions && modelPicker("recognition", "recognition", modelLists?.recognition)}
           {modelPicker("translator", "translation", modelLists?.translation)}
@@ -508,7 +468,7 @@ export default function LocalAccessibility({
         <>
           <p className="text-sm text-muted-foreground">
             {t("accessibility.selectHint", {
-              shortcut: settings.shortcut.replace("CommandOrControl", "Ctrl"),
+              shortcut: formatHotkeyLabel(settings.shortcut),
             })}
           </p>
           <Field label={t("accessibility.text")}>

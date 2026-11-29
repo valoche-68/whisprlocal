@@ -7258,6 +7258,67 @@
     "localOperations": "Opérations disponibles : notes, dossiers, dictionnaire, extraits, historique et transcription locale de fichiers audio. Les modifications d’un client MCP affectent vos données locales.",
     "serverToken": "Jeton du serveur (facultatif)"
   },
+  "huggingFaceBrowser": {
+    "open": "Explorer les modèles",
+    "placeholder": "Nom du modèle, dépôt ou lien Hugging Face",
+    "loadingResults": "Recherche sur Hugging Face…",
+    "loadingFiles": "Chargement des fichiers…",
+    "downloading": "Téléchargement…",
+    "downloadingPercent": "Téléchargement… {{percentage}} %",
+    "resultsLabel": "Dépôts",
+    "detailsLabel": "Fichiers du modèle",
+    "noFiles": "Ce dépôt ne contient aucun fichier compatible.",
+    "selectRepo": "Choisis un dépôt pour voir les fichiers du modèle.",
+    "partialResults": "Les filtres par paramètres s’appliquent aux résultats dont le nombre est publié. Affine la recherche pour voir d’autres modèles.",
+    "parameterCount": "{{count}} paramètres",
+    "created": "Créé le {{date}}",
+    "updated": "Mis à jour le {{date}}",
+    "revision": "Révision {{revision}}",
+    "gated": "Compte requis",
+    "sort": {
+      "label": "Trier par",
+      "trending": "Tendances",
+      "likes": "Les plus aimés",
+      "popular": "Les plus téléchargés",
+      "created": "Créés récemment",
+      "recent": "Mis à jour récemment",
+      "largest": "Le plus de paramètres",
+      "smallest": "Le moins de paramètres"
+    },
+    "parameters": {
+      "label": "Paramètres",
+      "any": "Toutes les tailles",
+      "small": "Moins de 3 Md",
+      "medium": "3 à 8 Md",
+      "large": "Plus de 8 Md"
+    },
+    "kinds": {
+      "whisper": {
+        "title": "Modèles de reconnaissance vocale",
+        "description": "Explore les modèles publics Whisper au format GGML (.bin)."
+      },
+      "translation": {
+        "title": "Modèles de traduction",
+        "description": "Explore les modèles de texte GGUF publics pour traduire en local."
+      },
+      "voice": {
+        "title": "Voix de lecture",
+        "description": "Explore les voix Piper publiques au format ONNX."
+      }
+    },
+    "errors": {
+      "alreadyInstalled": "Ce modèle est déjà installé.",
+      "invalidLink": "Colle un lien public vers un modèle Hugging Face ou recherche-le par son nom.",
+      "unsupported": "Choisis un fichier compatible avec cette catégorie."
+    },
+    "reasons": {
+      "unsupported": "Nécessite un autre format ou moteur"
+    },
+    "downloads": "Téléchargements {{formatted}}",
+    "likes": "J’aime {{formatted}}",
+    "filterFiles": "Filtrer les fichiers par nom ou langue",
+    "noMatchingFiles": "Aucun fichier ne correspond à ce filtre."
+  },
   "accessibility": {
     "spanish": "Espagnol",
     "portuguese": "Portugais",
@@ -7278,7 +7339,7 @@
     "moveCaptions": "Glisser pour déplacer les sous-titres",
     "waiting": "Écoute du son du PC…",
     "enableCaptions": "Autoriser les sous-titres",
-    "enableSpeech": "Activer la lecture et son raccourci",
+    "enableSpeech": "Activer la lecture à voix haute",
     "inputLanguage": "Langue source",
     "outputLanguage": "Langue de sortie",
     "auto": "Automatique",
@@ -7287,6 +7348,7 @@
     "english": "Anglais",
     "recognition": "Modèle de reconnaissance vocale",
     "translator": "Modèle de traduction",
+    "voiceSource": "Crédits et licence de la voix",
     "voice": "Voix",
     "notInstalled": "À télécharger",
     "download": "Télécharger",
@@ -7294,10 +7356,7 @@
     "working": "Opération en cours…",
     "import_recognition": "Importer un fichier .bin",
     "import_translation": "Importer un fichier .gguf",
-    "browseTranslationModels": "Explorer les modèles de traduction GGUF sur Hugging Face",
     "import_voice": "Importer une voix .onnx et son fichier .onnx.json associé",
-    "shortcut": "Raccourci global",
-    "save": "Enregistrer",
     "engineReady": "Le moteur Piper TTS est disponible.",
     "engineMissing": "Installe le moteur de synthèse Piper TTS, puis sélectionne son exécutable.",
     "chooseEngine": "Choisir Piper TTS",
@@ -7305,6 +7364,9 @@
     "stopCaptions": "Arrêter les sous-titres",
     "startCaptions": "Démarrer les sous-titres",
     "enableFirst": "Active cette fonction dans les paramètres.",
+    "readAloudShortcut": "Lecture à voix haute",
+    "readAloudShortcutDescription": "Enregistre un raccourci pour lire le texte sélectionné dans une autre application.",
+    "readAloudShortcutNeedsKey": "Ajoute une touche autre que Ctrl, Alt, Maj ou Super.",
     "selectHint": "Sélectionne du texte dans une autre application et utilise {{shortcut}}.",
     "text": "Texte à lire",
     "stopSpeech": "Arrêter la lecture",

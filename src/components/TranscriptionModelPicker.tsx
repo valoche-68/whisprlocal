@@ -2218,7 +2218,7 @@ export default function TranscriptionModelPicker({
               </div>
             )}
 
-          {variant === "settings" && internalLocalProvider === "whisper" && canImportWhisper && (
+          {variant === "settings" && (
             <HuggingFaceWhisperBrowser onInstalled={() => void refreshLocalModels()} />
           )}
         </>

@@ -79,7 +79,7 @@ function preferences(value) {
   ) {
     result.captionPosition = { x: position.x, y: position.y };
   }
-  if (typeof value.shortcut === "string" && /^[a-z0-9+]{2,75}$/i.test(value.shortcut)) {
+  if (typeof value.shortcut === "string" && /^[\x21-\x7e]{2,75}$/.test(value.shortcut)) {
     result.shortcut = value.shortcut;
   }
   return result;
@@ -528,6 +528,7 @@ async function installAccessibility({
     await releaseShortcut();
     if (!settings.speechEnabled) return;
     const callback = () => {
+      if (hotkeys.isInListeningMode?.()) return;
       void readSelection().catch((error) =>
         publish({ speech: "error", speechError: error.message })
       );
@@ -638,6 +639,7 @@ async function installAccessibility({
             language: voice.language,
             locale: voice.locale,
             sizeBytes: voice.size,
+            sourceUrl: voice.sourceUrl,
             installed: true,
           })),
       ],

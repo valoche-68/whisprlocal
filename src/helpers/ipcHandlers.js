@@ -1883,7 +1883,7 @@ class IPCHandlers {
   _hubDeps() {
     const downloadUtils = require("./downloadUtils");
     return {
-      fetchJson: this._hubFetchJson || ((url) => downloadUtils.fetchJson(url)),
+      fetchJson: this._hubFetchJson || ((url, options) => downloadUtils.fetchJson(url, options)),
       // First bytes of a file without downloading it: the GGML header names its slot.
       fetchHead:
         this._hubFetchHead ||
@@ -1891,6 +1891,7 @@ class IPCHandlers {
           const response = await downloadUtils.getAssetDownloadSession().fetch(url, {
             method: "GET",
             useSessionCookies: false,
+            signal: AbortSignal.timeout(15_000),
             headers: { "User-Agent": "WhisprLocal", Range: `bytes=0-${bytes - 1}` },
           });
           if (!response.ok) {
@@ -1947,6 +1948,67 @@ class IPCHandlers {
     return installed;
   }
 
+  async _handleHuggingFaceModels(event, action, kind, ...args) {
+    if (!isFromWindow(event, this.windowManager?.controlPanelWindow)) {
+      return { success: false, code: "UNAUTHORIZED_WINDOW", error: "Untrusted window" };
+    }
+    if (!["whisper", "translation", "voice"].includes(kind)) {
+      return { success: false, code: "INVALID_CATEGORY", error: "Unknown model category" };
+    }
+    if (kind !== "whisper" && action === "download") {
+      const policy = this.effectivePolicyManager.getCurrent();
+      if (!policy?.success || policy.managed) {
+        return { success: false, code: "POLICY_LOCAL_MODE_BLOCKED", error: "Local model downloads are unavailable under device policy" };
+      }
+    }
+
+    try {
+      if (action === "search") {
+        const [input, sort, parameters] = args;
+        const parsed = huggingFaceWhisperHub.parseHubQuery(input);
+        if (parsed.repo) return { success: true, ...parsed };
+        if (kind !== "whisper") {
+          return await this._getHuggingFaceAccessibility().search(
+            kind, parsed.query, sort, parameters
+          );
+        }
+        const url = huggingFaceWhisperHub.discoveryUrl(parsed.query, sort);
+        assertAllowed(url);
+        const raw = await this._hubDeps().fetchJson(url, { signal: AbortSignal.timeout(12_000) });
+        const repos = huggingFaceWhisperHub.discoverWhisperRepos(raw, modelRegistryData.whisperModels);
+        if (!parsed.query) {
+          const [id] = huggingFaceWhisperHub.DEFAULT_WHISPER_REPOS;
+          if (!repos.some((repo) => repo.id === id)) {
+            repos.unshift({ id, trusted: true, url: huggingFaceWhisperHub.repoPageUrl(id) });
+          }
+        }
+        return { success: true, repos };
+      }
+      if (kind === "whisper") {
+        return action === "list"
+          ? await this._listHuggingFaceWhisperFiles(event, ...args)
+          : await this._downloadHuggingFaceWhisperFile(event, args[0]);
+      }
+      const catalog = this._getHuggingFaceAccessibility();
+      return action === "list" ? await catalog.list(kind, ...args) : await catalog.download(kind, args[0]);
+    } catch (error) {
+      return this._hubRefusal(error);
+    }
+  }
+
+  _getHuggingFaceAccessibility() {
+    if (!this._huggingFaceAccessibility) {
+      const { fetchJson, downloadFile } = this._hubDeps();
+      const { createHuggingFaceAccessibility } = require("../local/huggingFaceAccessibility.cjs");
+      this._huggingFaceAccessibility = createHuggingFaceAccessibility({
+        userData: app.getPath("userData"),
+        fetchJson,
+        downloadFile,
+      });
+    }
+    return this._huggingFaceAccessibility;
+  }
+
   async _searchHuggingFaceWhisper(event, query) {
     if (!isFromWindow(event, this.windowManager?.controlPanelWindow)) {
       return { success: false, code: "UNAUTHORIZED_WINDOW", error: "Untrusted window" };
@@ -1969,14 +2031,14 @@ class IPCHandlers {
     try {
       const url = hub.searchUrl(normalized);
       assertAllowed(url);
-      const raw = await this._hubDeps().fetchJson(url);
+      const raw = await this._hubDeps().fetchJson(url, { signal: AbortSignal.timeout(12_000) });
       return { success: true, repos: hub.parseSearchResults(raw).filter((repo) => !repo.gated) };
     } catch (error) {
       return this._hubRefusal(error);
     }
   }
 
-  async _listHuggingFaceWhisperFiles(event, repoId) {
+  async _listHuggingFaceWhisperFiles(event, repoId, revision) {
     if (!isFromWindow(event, this.windowManager?.controlPanelWindow)) {
       return { success: false, code: "UNAUTHORIZED_WINDOW", error: "Untrusted window" };
     }
@@ -1985,9 +2047,9 @@ class IPCHandlers {
       return { success: false, code: "INVALID_REPO", error: "Invalid Hugging Face repository" };
     }
     try {
-      const url = hub.repoInfoUrl(repoId);
+      const url = hub.repoInfoUrl(repoId, revision);
       assertAllowed(url);
-      const raw = await this._hubDeps().fetchJson(url);
+      const raw = await this._hubDeps().fetchJson(url, { signal: AbortSignal.timeout(12_000) });
       const listing = hub.parseRepoFiles(
         raw,
         modelRegistryData?.whisperModels || {},
@@ -2032,9 +2094,12 @@ class IPCHandlers {
 
     let listing;
     try {
-      const infoUrl = hub.repoInfoUrl(repoId);
+      const infoUrl = hub.repoInfoUrl(repoId, request.revision);
       assertAllowed(infoUrl);
-      listing = hub.parseRepoFiles(await deps.fetchJson(infoUrl), whisperModels);
+      listing = hub.parseRepoFiles(
+        await deps.fetchJson(infoUrl, { signal: AbortSignal.timeout(12_000) }),
+        whisperModels
+      );
     } catch (error) {
       return this._hubRefusal(error);
     }
@@ -5510,6 +5575,15 @@ class IPCHandlers {
     ipcMain.handle("hf-whisper-download", async (event, request) => {
       return this._downloadHuggingFaceWhisperFile(event, request);
     });
+    ipcMain.handle("hf-models-search", (event, kind, query, sort, parameters) =>
+      this._handleHuggingFaceModels(event, "search", kind, query, sort, parameters)
+    );
+    ipcMain.handle("hf-models-list", (event, kind, repo, revision) =>
+      this._handleHuggingFaceModels(event, "list", kind, repo, revision)
+    );
+    ipcMain.handle("hf-models-download", (event, kind, request) =>
+      this._handleHuggingFaceModels(event, "download", kind, request)
+    );
 
     ipcMain.handle("delete-whisper-model", async (event, modelName) => {
       if (this._whisperImportsInFlight?.has(modelName)) {

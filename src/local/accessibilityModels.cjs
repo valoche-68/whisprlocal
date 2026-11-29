@@ -453,6 +453,12 @@ function createAccessibilityModels(options = {}) {
       if (!o.isFile() || !c.isFile() || c.size > MAX_CONFIG_BYTES) return null;
       const meta = validateVoiceConfig(await fsp.readFile(config, "utf8"));
       const curated = curatedVoices.find((v) => v.id === id);
+      const sourceUrl =
+        !curated &&
+        (await fsp
+          .readFile(path.join(dir, "source.json"), "utf8")
+          .then((source) => JSON.parse(source).url)
+          .catch(() => ""));
       return {
         id,
         onnx,
@@ -462,6 +468,11 @@ function createAccessibilityModels(options = {}) {
         ...meta,
         name: curated?.name || id,
         license: curated?.license || null,
+        ...(/^https:\/\/huggingface\.co\/rhasspy\/piper-voices\/blob\/[a-f0-9]{40}\//.test(
+          sourceUrl ?? ""
+        )
+          ? { sourceUrl }
+          : {}),
       };
     } catch {
       return null;
@@ -837,4 +848,5 @@ module.exports = {
   CURATED_VOICES,
   TRANSLATION_RECOMMENDED,
   normaliseText,
+  validateVoiceConfig,
 };

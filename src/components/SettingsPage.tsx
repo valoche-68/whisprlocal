@@ -85,6 +85,7 @@ import { updatePolicyMessageKey } from "../utils/updatePolicyMessage";
 import PromptStudio from "./ui/PromptStudio";
 import { ProviderTabs } from "./ui/ProviderTabs";
 import { HotkeyListInput } from "./ui/HotkeyListInput";
+import { HotkeyInput } from "./ui/HotkeyInput";
 import { useHotkeyRegistration } from "../hooks/useHotkeyRegistration";
 import { useHotkeyModeInfo } from "../hooks/useHotkeyModeInfo";
 import { useLocalStorage } from "../hooks/useLocalStorage";
@@ -1479,8 +1480,40 @@ export default function SettingsPage({
       registerFn: meetingRegisterFn,
     });
 
-  // Agent hotkey setters resolve to false when main-process registration fails;
-  // surface it and return the result so HotkeyListInput rolls the row back.
+  const [readAloudShortcut, setReadAloudShortcut] = useState<string | null>(null);
+  useEffect(() => {
+    if (activeSection !== "hotkeys" || !window.electronAPI?.accessibilityAction) return;
+    let active = true;
+    const remove = window.electronAPI.onAccessibilityStatus?.((_state, settings) => {
+      if (active) setReadAloudShortcut(settings.shortcut);
+    });
+    void window.electronAPI.accessibilityAction("get").then(
+      (response) => {
+        const settings = (response?.data as { settings?: { shortcut?: string } } | undefined)
+          ?.settings;
+        if (active && settings?.shortcut) setReadAloudShortcut(settings.shortcut);
+      },
+      () => {}
+    );
+    return () => {
+      active = false;
+      remove?.();
+    };
+  }, [activeSection]);
+
+  const registerReadAloudShortcut = useCallback(async (shortcut: string) => {
+    try {
+      const response = await window.electronAPI?.accessibilityAction?.("save", { shortcut });
+      const saved = (response?.data as { shortcut?: string } | undefined)?.shortcut;
+      if (saved !== shortcut) return { success: false };
+      setReadAloudShortcut(saved);
+      return { success: true };
+    } catch {
+      return { success: false };
+    }
+  }, []);
+
+  // A failed registration must leave the previous shortcut in the input.
   const [isAgentHotkeyCommitting, setIsAgentHotkeyCommitting] = useState(false);
   const commitAgentHotkey = useCallback(
     async (setter: (key: string) => Promise<HotkeyRegistrationResult>, key: string) => {
@@ -1509,10 +1542,11 @@ export default function SettingsPage({
           "settingsPage.general.meetingHotkey.title": meetingKey,
           "settingsPage.general.voiceAgentHotkey.title": voiceAgentKey,
           "settingsPage.general.translationHotkey.title": translationKey,
+          "accessibility.readAloudShortcut": readAloudShortcut ?? "",
         },
         t
       ),
-    [meetingKey, voiceAgentKey, translationKey, t]
+    [meetingKey, voiceAgentKey, translationKey, readAloudShortcut, t]
   );
 
   const validateMeetingHotkey = useCallback(
@@ -1523,10 +1557,11 @@ export default function SettingsPage({
           "settingsPage.general.hotkey.title": dictationKey,
           "settingsPage.general.voiceAgentHotkey.title": voiceAgentKey,
           "settingsPage.general.translationHotkey.title": translationKey,
+          "accessibility.readAloudShortcut": readAloudShortcut ?? "",
         },
         t
       ),
-    [dictationKey, voiceAgentKey, translationKey, t]
+    [dictationKey, voiceAgentKey, translationKey, readAloudShortcut, t]
   );
 
   const validateVoiceAgentHotkey = useCallback(
@@ -1537,10 +1572,11 @@ export default function SettingsPage({
           "settingsPage.general.hotkey.title": dictationKey,
           "settingsPage.general.meetingHotkey.title": meetingKey,
           "settingsPage.general.translationHotkey.title": translationKey,
+          "accessibility.readAloudShortcut": readAloudShortcut ?? "",
         },
         t
       ),
-    [dictationKey, meetingKey, translationKey, t]
+    [dictationKey, meetingKey, translationKey, readAloudShortcut, t]
   );
 
   const validateTranslationHotkey = useCallback(
@@ -1551,10 +1587,35 @@ export default function SettingsPage({
           "settingsPage.general.hotkey.title": dictationKey,
           "settingsPage.general.meetingHotkey.title": meetingKey,
           "settingsPage.general.voiceAgentHotkey.title": voiceAgentKey,
+          "accessibility.readAloudShortcut": readAloudShortcut ?? "",
         },
         t
       ),
-    [dictationKey, meetingKey, voiceAgentKey, t]
+    [dictationKey, meetingKey, voiceAgentKey, readAloudShortcut, t]
+  );
+
+  const validateReadAloudShortcut = useCallback(
+    (hotkey: string) => {
+      const modifier =
+        /^(?:Left|Right)?(?:Alt|Option|Control|Ctrl|Shift|Super|Command|CommandOrControl|Meta)$/i;
+      if (
+        hotkey.split("+").every((key) => modifier.test(key)) ||
+        /^MouseButton\d+$/i.test(hotkey)
+      ) {
+        return t("accessibility.readAloudShortcutNeedsKey");
+      }
+      return validateHotkeyForSlot(
+        hotkey,
+        {
+          "settingsPage.general.hotkey.title": dictationKey,
+          "settingsPage.general.meetingHotkey.title": meetingKey,
+          "settingsPage.general.voiceAgentHotkey.title": voiceAgentKey,
+          "settingsPage.general.translationHotkey.title": translationKey,
+        },
+        t
+      );
+    },
+    [dictationKey, meetingKey, voiceAgentKey, translationKey, t]
   );
 
   const {
@@ -3235,6 +3296,27 @@ EOF`,
                 </SettingsPanelRow>
               </SettingsPanel>
             </div>
+
+            {readAloudShortcut !== null && (
+              <div>
+                <SectionHeader
+                  title={t("accessibility.readAloudShortcut")}
+                  description={t("accessibility.readAloudShortcutDescription")}
+                />
+                <SettingsPanel>
+                  <SettingsPanelRow>
+                    <HotkeyInput
+                      value={readAloudShortcut}
+                      onChange={(shortcut) =>
+                        void commitAgentHotkey(registerReadAloudShortcut, shortcut)
+                      }
+                      validate={validateReadAloudShortcut}
+                      disabled={isAgentHotkeyCommitting}
+                    />
+                  </SettingsPanelRow>
+                </SettingsPanel>
+              </div>
+            )}
 
             {/* Meeting Mode Hotkey */}
             <div>

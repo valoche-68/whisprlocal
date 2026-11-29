@@ -113,15 +113,20 @@ test("text is collapsed to one stdin line", () => {
 });
 
 test("curated voices are pinned with sizes, hashes and permissive licences", () => {
-  assert.deepEqual(CURATED_VOICES.map((v) => v.language).sort(), ["en", "fr"]);
+  assert.deepEqual([...new Set(CURATED_VOICES.map((v) => v.language))].sort(), [
+    "en",
+    "es",
+    "fr",
+    "pt",
+  ]);
   for (const v of CURATED_VOICES) {
     assert.match(
       v.onnx.url,
-      /^https:\/\/huggingface\.co\/rhasspy\/piper-voices\/resolve\/v1\.0\.0\//
+      /^https:\/\/huggingface\.co\/rhasspy\/piper-voices\/resolve\/(?:v1\.0\.0|[0-9a-f]{40})\//
     );
     assert.match(v.onnx.sha256, /^[0-9a-f]{64}$/);
     assert.match(v.config.sha256, /^[0-9a-f]{64}$/);
-    assert.equal(v.license, "CC-BY-4.0");
+    assert.ok(["CC-BY-4.0", "CC0-1.0", "Public domain", "Apache-2.0"].includes(v.license));
   }
 });
 
@@ -183,10 +188,12 @@ test("import Whisper .bin by standard name or explicit size", async (t) => {
   const missing = await models.importWhisperModel({ filePath: custom });
   assert.equal(missing.code, "UNKNOWN_WHISPER_SIZE");
   assert.deepEqual(missing.supportedSizes, ["tiny", "base"]);
-  assert.equal(
-    (await models.importWhisperModel({ filePath: custom, size: "tiny" })).fileName,
-    "ggml-tiny.bin"
-  );
+  const concurrent = await Promise.all([
+    models.importWhisperModel({ filePath: custom, size: "tiny" }),
+    models.importWhisperModel({ filePath: custom, size: "tiny" }),
+  ]);
+  assert.equal(concurrent.find((result) => result.ok)?.fileName, "ggml-tiny.bin");
+  assert.equal(concurrent.find((result) => !result.ok)?.code, "ALREADY_INSTALLED");
   assert.equal(
     (await models.importWhisperModel({ filePath: custom, size: "tiny" })).code,
     "ALREADY_INSTALLED"
@@ -318,6 +325,21 @@ test("stop aborts a hanging synthesis and playback, and cleans up", async (t) =>
     fs.readdirSync(root).filter((f) => f.startsWith("whisprlocal-tts-")),
     []
   );
+});
+
+test("read-aloud uses the selected voice for its language or a matching regional voice", () => {
+  const { chooseVoice } = require("../../src/local/accessibilityLanguages.cjs");
+  const voices = [
+    { id: "siwis", locale: "fr_FR" },
+    { id: "cadu", locale: "pt_BR" },
+    { id: "tugao", locale: "pt_PT" },
+    { id: "carlfm", locale: "es_ES" },
+  ];
+  assert.equal(chooseVoice(voices, "tugao", "pt")?.id, "tugao");
+  assert.equal(chooseVoice(voices, "siwis", "pt")?.id, "cadu");
+  assert.equal(chooseVoice(voices, "siwis", "es")?.id, "carlfm");
+  assert.equal(chooseVoice(voices, "siwis", "en"), undefined);
+  assert.equal(chooseVoice(voices, "tugao", "auto")?.id, "tugao");
 });
 
 test("translation catalog reuses the GGUF localProviders registry", (t) => {

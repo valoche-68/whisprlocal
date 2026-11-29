@@ -945,6 +945,27 @@
     }
   },
   "transcription": {
+    "whisperImport": {
+      "title": "Importer un modèle Whisper",
+      "description": "Choisis un fichier GGML (.bin) pour whisper.cpp. Garde le nom d’origine pour la détection automatique ou sélectionne la variante ci-dessous.",
+      "ggufNote": "Les modèles GGUF s’importent dans les réglages du modèle de traduction.",
+      "sizeLabel": "Variante du modèle Whisper",
+      "autoDetect": "Détecter à partir du nom du fichier",
+      "installedOption": "{{name}} · {{fileName}} (installé)",
+      "sizeOption": "{{name}} · {{size}} · {{fileName}}",
+      "button": "Importer un fichier Whisper .bin",
+      "importing": "Importation…",
+      "success": "{{model}} importé ({{fileName}}).",
+      "errors": {
+        "ggufUnsupported": "Choisis un fichier GGML (.bin) pour la reconnaissance vocale. Le format GGUF est disponible pour les modèles de traduction.",
+        "alreadyInstalled": "Ce modèle est déjà installé. Supprime-le avant d’importer un autre fichier de la même variante.",
+        "invalidModel": "Choisis un fichier modèle GGML (.bin) valide pour whisper.cpp.",
+        "sizeMismatch": "La taille du fichier ne correspond pas à cette variante de Whisper.",
+        "unknownSize": "Choisis une variante ou utilise le nom de fichier d’origine, par exemple ggml-base.bin.",
+        "inProgress": "Une importation ou un téléchargement de ce modèle est en cours.",
+        "generic": "Impossible d’importer ce modèle Whisper. {{error}}"
+      }
+    },
     "modelCard": "Fiche du modèle",
     "deleteModel": {
       "title": "Supprimer le modèle",
@@ -7206,6 +7227,15 @@
     "serverToken": "Jeton du serveur (facultatif)"
   },
   "accessibility": {
+    "spanish": "Espagnol",
+    "portuguese": "Portugais",
+    "multilingual": "Multilingue",
+    "otherModels": "Autres",
+    "modelHint": "Sélectionne un modèle installé pour l’utiliser.",
+    "recognitionHint": "Choisis un modèle Whisper. Pour en importer un, sélectionne son fichier ggml .bin d’origine.",
+    "translationHint": "Choisis un modèle de traduction local ou importe un fichier GGUF compatible.",
+    "voiceHint": "Choisis une voix. Si la langue de sortie diffère, l’application utilise une voix installée dans cette langue.",
+    "activeNotInstalled": "Le modèle sélectionné reste à télécharger.",
     "audioOutput": "Sortie audio du PC",
     "defaultOutput": "Sortie audio par défaut",
     "captions": "Sous-titres",

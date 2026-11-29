@@ -17,7 +17,9 @@ const { pipeline } = require("node:stream/promises");
 const { Transform } = require("node:stream");
 
 const HF = "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0";
-// Pinned to the v1.0.0 tag; licences from each voice's MODEL_CARD.
+const HF_PORTUGUESE =
+  "https://huggingface.co/rhasspy/piper-voices/resolve/7d1912925c997866f80a3948d2122926c87a6058";
+// Each download is pinned and verified. Dataset and training provenance are in the model cards.
 const CURATED_VOICES = Object.freeze([
   {
     id: "fr_FR-siwis-medium",
@@ -55,6 +57,82 @@ const CURATED_VOICES = Object.freeze([
       url: `${HF}/en/en_GB/alba/medium/en_GB-alba-medium.onnx.json`,
       size: 4888,
       sha256: "aa965a2f02ecced632c2694e1fc72bbff6d65f265fab567ca945918c73dd89f4",
+    },
+  },
+  {
+    id: "es_ES-carlfm-x_low",
+    language: "es",
+    locale: "es_ES",
+    name: "Carlfm (España)",
+    license: "Public domain",
+    attribution: "carlfm01 Spanish speech dataset",
+    sampleRate: 16000,
+    onnx: {
+      url: `${HF}/es/es_ES/carlfm/x_low/es_ES-carlfm-x_low.onnx`,
+      size: 28130791,
+      sha256: "d69677323a907cd4963f42b29c20a98b5d6bfa7f3e64df339915e4650c00d125",
+    },
+    config: {
+      url: `${HF}/es/es_ES/carlfm/x_low/es_ES-carlfm-x_low.onnx.json`,
+      size: 4159,
+      sha256: "d9bdfa9ff01eb2bc9e62e7d2593939d1e4c4d8eb7cf75f972731539d12399966",
+    },
+  },
+  {
+    id: "es_MX-claude-high",
+    language: "es",
+    locale: "es_MX",
+    name: "Claude (México)",
+    license: "Apache-2.0",
+    attribution: "HirCoir Piper-TTS-Spanish",
+    sampleRate: 22050,
+    onnx: {
+      url: `${HF}/es/es_MX/claude/high/es_MX-claude-high.onnx`,
+      size: 63122309,
+      sha256: "3ef40a71ea63852cd8ab7e6fa7d2ecdcfa67a0b47c9c48e3f10e02ee02083ea0",
+    },
+    config: {
+      url: `${HF}/es/es_MX/claude/high/es_MX-claude-high.onnx.json`,
+      size: 4963,
+      sha256: "1afc81f703c0e4cb3b4d7c0dca096b8b54a98806807f0170cf5eb5557723c12d",
+    },
+  },
+  {
+    id: "pt_BR-cadu-medium",
+    language: "pt",
+    locale: "pt_BR",
+    name: "Cadu (Brasil)",
+    license: "CC0-1.0",
+    attribution: "OHF-Voice voice datasets and the rdh base model",
+    sampleRate: 22050,
+    onnx: {
+      url: `${HF_PORTUGUESE}/pt/pt_BR/cadu/medium/pt_BR-cadu-medium.onnx`,
+      size: 63221984,
+      sha256: "d5a662e3f606d5a49dd29ba9ce90c304ae45dd9543f8b0c773bcb0de282499de",
+    },
+    config: {
+      url: `${HF_PORTUGUESE}/pt/pt_BR/cadu/medium/pt_BR-cadu-medium.onnx.json`,
+      size: 6256,
+      sha256: "28c27ae86debf5e304176c5be533bbb3a483e456f42272eeb7dbfede48dae741",
+    },
+  },
+  {
+    id: "pt_PT-tugao-medium",
+    language: "pt",
+    locale: "pt_PT",
+    name: "Tugão (Portugal)",
+    license: "CC0-1.0",
+    attribution: "OHF-Voice voice datasets and the Hi-Fi TTS Cori Samuel base model",
+    sampleRate: 22050,
+    onnx: {
+      url: `${HF_PORTUGUESE}/pt/pt_PT/tug%C3%A3o/medium/pt_PT-tug%C3%A3o-medium.onnx`,
+      size: 63221984,
+      sha256: "f90d87efaa88ba0d24018f7e74a0ea3feeddeb407bf46332322a3824e9451219",
+    },
+    config: {
+      url: `${HF_PORTUGUESE}/pt/pt_PT/tug%C3%A3o/medium/pt_PT-tug%C3%A3o-medium.onnx.json`,
+      size: 6280,
+      sha256: "511b014b3baeeb7dabc0c96b35ebdc1a039e9436f6912ec94cd85e6a7a6a533e",
     },
   },
 ]);
@@ -255,7 +333,7 @@ async function regularFile(p, what) {
   return st;
 }
 
-// Copies src into dir/name via a private temp file and an atomic rename.
+// Publish only a complete copy. A concurrent install must keep its file.
 async function installCopy(src, dir, name, { replace = false } = {}) {
   await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
   const dest = path.join(dir, name);
@@ -265,10 +343,14 @@ async function installCopy(src, dir, name, { replace = false } = {}) {
   try {
     await fsp.copyFile(src, tmp, fs.constants.COPYFILE_EXCL);
     await fsp.chmod(tmp, 0o600);
-    await fsp.rename(tmp, dest);
+    if (replace) await fsp.rename(tmp, dest);
+    else await fsp.link(tmp, dest);
   } catch (error) {
-    await fsp.rm(tmp, { force: true });
+    if (!replace && error.code === "EEXIST")
+      throw coded("ALREADY_INSTALLED", `${name} is already installed`);
     throw error;
+  } finally {
+    await fsp.rm(tmp, { force: true });
   }
   return dest;
 }

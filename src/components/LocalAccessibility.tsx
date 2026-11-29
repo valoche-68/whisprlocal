@@ -1,8 +1,15 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "./ui/button";
-import { SettingsPanel, SettingsPanelRow } from "./ui/SettingsSection";
+import { SettingsPanel, SettingsPanelRow, SettingsRow } from "./ui/SettingsSection";
 import { Textarea } from "./ui/textarea";
+import { Toggle } from "./ui/toggle";
+import {
+  AccessibilityModelPicker,
+  languageName,
+  type AccessibilityModel,
+  type AccessibilityModelKind,
+} from "./LocalAccessibilityModels";
 
 type LocalStatus = {
   captions: string;
@@ -27,14 +34,16 @@ type Preferences = {
 };
 
 type Snapshot = { settings: Preferences; state: LocalStatus; shortcutAvailable: boolean };
-type Model = { id: string; label: string; installed: boolean; attribution?: string };
+type Model = AccessibilityModel;
 type ModelLists = {
-  recognition: Model[];
-  translation: Model[];
-  voices: Model[];
-  audioOutputs: string[];
-  engine: { installed: boolean };
+  recognition?: Model[];
+  translation?: Model[];
+  voices?: Model[];
+  audioOutputs?: string[];
+  engine?: { installed: boolean };
 };
+
+const LANGUAGES = ["fr", "en", "es", "pt"] as const;
 
 type Surface = "captions" | "speech";
 
@@ -120,6 +129,8 @@ export default function LocalAccessibility({
   const [text, setText] = useState("");
   const [shortcut, setShortcut] = useState("");
   const captions = mode === "captions";
+  const snapshotRef = useRef<Snapshot | undefined>(undefined);
+  snapshotRef.current = snapshot;
 
   useEffect(() => {
     let active = true;
@@ -171,10 +182,23 @@ export default function LocalAccessibility({
     });
   }
 
-  function runModel(kind: string, action: string, id: string) {
+  function runModel(
+    kind: AccessibilityModelKind,
+    action: "download" | "import",
+    id: string,
+    key: "recognition" | "translator" | "voice"
+  ) {
     void perform(`${action}-${kind}`, async () => {
-      await request("model", kind, action, id);
-      setModels(await request<ModelLists>("models"));
+      const result = await request<unknown>("model", kind, action, id);
+      const lists = await request<ModelLists>("models");
+      setModels(lists);
+      const next = action === "download" ? id : typeof result === "string" ? result : "";
+      const listKey = kind === "voice" ? "voices" : kind;
+      const known = lists?.[listKey]?.find((model) => model?.id === next);
+      if (next && known?.installed && next !== snapshotRef.current?.settings[key]) {
+        const settings = await request<Preferences>("save", { [key]: next });
+        setSnapshot((current) => current && { ...current, settings });
+      }
     });
   }
 
@@ -207,59 +231,40 @@ export default function LocalAccessibility({
           <option value={source ? "auto" : "original"}>
             {t(source ? "accessibility.auto" : "accessibility.original")}
           </option>
-          <option value="fr">{t("accessibility.french")}</option>
-          <option value="en">{t("accessibility.english")}</option>
+          {LANGUAGES.map((code) => (
+            <option key={code} value={code}>
+              {languageName(t, code)}
+            </option>
+          ))}
+          {!["auto", "original", ...LANGUAGES].includes(settings[key]) && (
+            <option value={settings[key]}>{languageName(t, settings[key])}</option>
+          )}
         </select>
       </Field>
     );
   }
 
-  function modelSelect(key: "recognition" | "translator" | "voice", kind: string, models: Model[]) {
-    const selected = models.find(({ id }) => id === settings[key]);
+  function modelPicker(
+    key: "recognition" | "translator" | "voice",
+    kind: AccessibilityModelKind,
+    models: Model[] | undefined
+  ) {
     return (
-      <SettingsPanelRow>
-        <div className="grid gap-2">
-          <Field label={t(`accessibility.${key}`)}>
-            <select
-              className={inputClass}
-              value={settings[key]}
-              disabled={!!pending}
-              onChange={(event) => void save(key, event.target.value)}
-            >
-              {!selected && <option value={settings[key]}>{settings[key]}</option>}
-              {models.map(({ id, label, installed }) => (
-                <option key={id} value={id}>
-                  {label}
-                  {installed ? "" : ` · ${t("accessibility.notInstalled")}`}
-                </option>
-              ))}
-            </select>
-          </Field>
-          {selected?.attribution && (
-            <p className="text-xs text-muted-foreground">{selected.attribution}</p>
-          )}
-          <div className="flex flex-wrap gap-2">
-            {selected && !selected.installed && (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={!!pending}
-                onClick={() => runModel(kind, "download", selected.id)}
-              >
-                {t("accessibility.download")}
-              </Button>
-            )}
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!!pending}
-              onClick={() => runModel(kind, "import", settings[key])}
-            >
-              {t(`accessibility.import_${kind}`)}
-            </Button>
-          </div>
-        </div>
-      </SettingsPanelRow>
+      <SettingsPanel>
+        <SettingsPanelRow>
+          <AccessibilityModelPicker
+            kind={kind}
+            title={t(`accessibility.${key}`)}
+            models={Array.isArray(models) ? models : []}
+            selectedId={settings[key]}
+            pending={pending}
+            importLabel={t(`accessibility.import_${kind}`)}
+            onSelect={(id) => void save(key, id)}
+            onDownload={(id) => runModel(kind, "download", id, key)}
+            onImport={() => runModel(kind, "import", settings[key], key)}
+          />
+        </SettingsPanelRow>
+      </SettingsPanel>
     );
   }
 
@@ -281,29 +286,31 @@ export default function LocalAccessibility({
           {displayError}
         </p>
       )}
-      {pending && !["start", "stop", "read"].includes(pending) && (
-        <p role="status" className="text-sm text-muted-foreground">
-          {t(
-            pending.startsWith("download") ? "accessibility.downloading" : "accessibility.working"
-          )}
-        </p>
-      )}
+      {pending &&
+        !["start", "stop", "read"].includes(pending) &&
+        !pending.startsWith("download") && (
+          <p role="status" className="text-sm text-muted-foreground">
+            {t("accessibility.working")}
+          </p>
+        )}
       {settingsOnly ? (
         <>
           <SettingsPanel>
             <SettingsPanelRow>
-              <label className="flex cursor-pointer items-center gap-3 text-sm">
-                <input
-                  type="checkbox"
-                  className="size-4 accent-primary"
+              <SettingsRow
+                label={t(captions ? "accessibility.enableCaptions" : "accessibility.enableSpeech")}
+              >
+                <Toggle
                   checked={enabled}
                   disabled={!!pending}
-                  onChange={(event) =>
-                    void save(captions ? "captionsEnabled" : "speechEnabled", event.target.checked)
+                  ariaLabel={t(
+                    captions ? "accessibility.enableCaptions" : "accessibility.enableSpeech"
+                  )}
+                  onChange={(checked) =>
+                    void save(captions ? "captionsEnabled" : "speechEnabled", checked)
                   }
                 />
-                {t(captions ? "accessibility.enableCaptions" : "accessibility.enableSpeech")}
-              </label>
+              </SettingsRow>
             </SettingsPanelRow>
             <SettingsPanelRow className="grid gap-3 sm:grid-cols-2">
               {languageSelect(captions ? "captionSource" : "speechSource", true)}
@@ -320,10 +327,10 @@ export default function LocalAccessibility({
                   >
                     <option value="">{t("accessibility.defaultOutput")}</option>
                     {settings.audioOutput &&
-                      !modelLists?.audioOutputs.includes(settings.audioOutput) && (
+                      !modelLists?.audioOutputs?.includes(settings.audioOutput) && (
                         <option value={settings.audioOutput}>{settings.audioOutput}</option>
                       )}
-                    {modelLists?.audioOutputs.map((name) => (
+                    {modelLists?.audioOutputs?.map((name) => (
                       <option key={name} value={name}>
                         {name.replace(/\.monitor$/, "")}
                       </option>
@@ -332,9 +339,6 @@ export default function LocalAccessibility({
                 </Field>
               </SettingsPanelRow>
             )}
-            {captions && modelSelect("recognition", "recognition", modelLists?.recognition ?? [])}
-            {modelSelect("translator", "translation", modelLists?.translation ?? [])}
-            {!captions && modelSelect("voice", "voice", modelLists?.voices ?? [])}
             {!captions && (
               <SettingsPanelRow>
                 <Field label={t("accessibility.shortcut")}>
@@ -358,12 +362,15 @@ export default function LocalAccessibility({
               </SettingsPanelRow>
             )}
           </SettingsPanel>
+          {captions && modelPicker("recognition", "recognition", modelLists?.recognition)}
+          {modelPicker("translator", "translation", modelLists?.translation)}
+          {!captions && modelPicker("voice", "voice", modelLists?.voices)}
           {!captions && (
             <SettingsPanel>
               <SettingsPanelRow>
                 <p className="mb-2 text-sm text-muted-foreground">
                   {t(
-                    modelLists?.engine.installed
+                    modelLists?.engine?.installed
                       ? "accessibility.engineReady"
                       : "accessibility.engineMissing"
                   )}

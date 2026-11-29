@@ -73,11 +73,11 @@ L’écran Intégrations fournit la configuration MCP stdio à copier, avec le c
 
 ## Sous-titres et lecture à voix haute
 
-**Sous-titres**, sous Intégrations, transcrit la sortie audio par défaut. Le réglage permet aussi de choisir une sortie précise. La fenêtre affiche le texte par segments audio de quatre secondes. Pour sous-titrer de l’anglais en français, sélectionne ces deux langues et télécharge Whisper Turbo et Qwen3 1.7B. La traduction fonctionne dans les deux sens.
+**Sous-titres**, sous Intégrations, transcrit la sortie audio par défaut. Le réglage permet aussi de choisir une sortie précise. La fenêtre affiche le texte par segments audio de quatre secondes. Pour sous-titrer de l’anglais en français, sélectionne ces deux langues et télécharge Whisper Turbo et Qwen3 1.7B. L’anglais, le français, l’espagnol et le portugais peuvent servir de langue source et de langue de sortie.
 
 **Lecture à voix haute** lit le texte collé ou la sélection courante via le raccourci configurable **Ctrl+Shift+F9**. La sélection doit être accessible via AT-SPI ou la sélection primaire de Linux. Choisis une voix Piper dans la langue de lecture. Installe la commande facultative [Piper TTS](https://github.com/OHF-Voice/piper1-gpl), par exemple avec `pipx install piper-tts`, puis sélectionne son exécutable dans les réglages. Certaines distributions utilisent aussi le nom Piper pour un utilitaire de souris.
 
-Télécharge les modèles dans les réglages ou importe un fichier Whisper `.bin`, un traducteur `.gguf` ou une voix Piper `.onnx` accompagnée de son `.onnx.json`. Les traitements sont locaux. Whisper et le traducteur se déchargent après cinq secondes d’inactivité pour ces fonctions. Piper s’arrête après la synthèse.
+Télécharge les modèles dans les réglages ou importe un fichier whisper.cpp GGML `.bin`, un traducteur `.gguf` ou une voix Piper `.onnx` accompagnée de son `.onnx.json`. Les traitements sont locaux. Whisper et le traducteur se déchargent après cinq secondes d’inactivité pour ces fonctions. Piper s’arrête après la synthèse.
 
 ## Confidentialité
 

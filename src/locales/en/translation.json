@@ -945,6 +945,27 @@
     }
   },
   "transcription": {
+    "whisperImport": {
+      "title": "Import a Whisper model",
+      "description": "Choose a whisper.cpp GGML (.bin) file. Use its original filename for automatic detection or choose a model variant below.",
+      "ggufNote": "Use the translation model settings to import GGUF files.",
+      "sizeLabel": "Whisper model variant",
+      "autoDetect": "Detect from filename",
+      "installedOption": "{{name}} · {{fileName}} (installed)",
+      "sizeOption": "{{name}} · {{size}} · {{fileName}}",
+      "button": "Import Whisper .bin",
+      "importing": "Importing…",
+      "success": "{{model}} imported ({{fileName}}).",
+      "errors": {
+        "ggufUnsupported": "Choose a whisper.cpp GGML (.bin) file for speech recognition. GGUF files are available for translation models.",
+        "alreadyInstalled": "This model is already installed. Delete it before importing another file for the same variant.",
+        "invalidModel": "Choose a valid whisper.cpp GGML (.bin) model.",
+        "sizeMismatch": "The file size does not match this Whisper model variant.",
+        "unknownSize": "Choose a model variant or use the original filename, for example ggml-base.bin.",
+        "inProgress": "An import or download for this model is already in progress.",
+        "generic": "Could not import this Whisper model. {{error}}"
+      }
+    },
     "modelCard": "Model card",
     "deleteModel": {
       "title": "Delete Model",
@@ -7178,6 +7199,15 @@
     "serverToken": "Server token (optional)"
   },
   "accessibility": {
+    "spanish": "Spanish",
+    "portuguese": "Portuguese",
+    "multilingual": "Multilingual",
+    "otherModels": "Other",
+    "modelHint": "Select an installed model to use it.",
+    "recognitionHint": "Choose a Whisper model. To import one, select its original ggml .bin file.",
+    "translationHint": "Choose a local translation model or import a compatible GGUF file.",
+    "voiceHint": "Choose a voice. For a different output language, the app uses an installed voice for that language.",
+    "activeNotInstalled": "The selected model has not been downloaded.",
     "audioOutput": "System audio output",
     "defaultOutput": "Default audio output",
     "captions": "Live captions",

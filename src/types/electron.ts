@@ -1283,6 +1283,19 @@ export interface WhisperModelDeleteResult {
   error?: string;
 }
 
+export interface WhisperModelImportResult {
+  success: boolean;
+  canceled?: boolean;
+  model?: string;
+  fileName?: string;
+  path?: string;
+  size_bytes?: number;
+  size_mb?: number;
+  error?: string;
+  code?: string;
+  supportedSizes?: string[];
+}
+
 export interface WhisperModelsListResult {
   success: boolean;
   models: WhisperModelResult[];
@@ -2609,6 +2622,7 @@ declare global {
       ) => () => void;
       checkModelStatus: (modelName: string) => Promise<WhisperModelResult>;
       listWhisperModels: () => Promise<WhisperModelsListResult>;
+      importWhisperModel?: (modelName?: string) => Promise<WhisperModelImportResult>;
       deleteWhisperModel: (modelName: string) => Promise<WhisperModelDeleteResult>;
       deleteAllWhisperModels: () => Promise<{
         success: boolean;

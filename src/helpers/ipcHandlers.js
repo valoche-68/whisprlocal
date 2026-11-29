@@ -4,7 +4,9 @@ const {
   getRunnableSpeechModel,
   listRunnableLocalModels,
 } = require("../models/registryData.js");
-const { isLocalModelPolicyRefusal } = require("./localModelPolicyGate");
+const { isLocalModelPolicyRefusal, runLocalModelOperation } = require("./localModelPolicyGate");
+const { rememberInstalledModel } = require("./installedModels");
+const { createAccessibilityModels } = require("../local/accessibilityModels.cjs");
 const { OrukeetStreaming, MANAGED_STREAM_OPTIONS } = require("./orukeetStreaming");
 const { connectManagedOrukeet } = require("./orukeetCloudSession");
 const {
@@ -522,6 +524,7 @@ class IPCHandlers {
     this._cloudTranscriptionRequests = new AgentStreamRequestRegistry();
     this._enterpriseReasoningRequests = new AgentStreamRequestRegistry();
     this._calendarAuthorizationRequests = new AgentStreamRequestRegistry();
+    this._whisperImportsInFlight = new Set();
     // webContents id -> its release listener, for renderers holding the mic open.
     this._micHoldSenders = new Map();
     this.assemblyAiStreaming = null;
@@ -1619,6 +1622,231 @@ class IPCHandlers {
     // mounted (#1736). A fallback is announced where it is recorded.
     broadcastToWindows("whisper-gpu-status-changed");
     return !!modelName;
+  }
+
+  async _isGgufFile(filePath) {
+    if (typeof filePath !== "string" || !filePath) return false;
+    if (filePath.toLowerCase().endsWith(".gguf")) return true;
+    let fh;
+    try {
+      fh = await fs.promises.open(filePath, "r");
+      const head = Buffer.alloc(4);
+      const { bytesRead } = await fh.read(head, 0, 4, 0);
+      return bytesRead === 4 && head.toString("ascii") === "GGUF";
+    } catch {
+      return false;
+    } finally {
+      await fh?.close().catch(() => {});
+    }
+  }
+
+  async _importWhisperModel(event, requestedSize) {
+    if (!isFromWindow(event, this.windowManager?.controlPanelWindow)) {
+      return {
+        success: false,
+        code: "UNAUTHORIZED_WINDOW",
+        error: "This window cannot import Whisper models.",
+      };
+    }
+
+    const whisperModels = modelRegistryData?.whisperModels || {};
+    const supportedSizes = Object.keys(whisperModels);
+    let size;
+    if (requestedSize !== undefined && requestedSize !== null && requestedSize !== "") {
+      if (typeof requestedSize !== "string") {
+        return {
+          success: false,
+          code: "UNKNOWN_WHISPER_SIZE",
+          error: "Unsupported Whisper model size",
+          supportedSizes,
+        };
+      }
+      const trimmed = requestedSize.trim();
+      if (!Object.hasOwn(whisperModels, trimmed)) {
+        return {
+          success: false,
+          code: "UNKNOWN_WHISPER_SIZE",
+          error: "Unsupported Whisper model size",
+          supportedSizes,
+        };
+      }
+      size = trimmed;
+    }
+
+    const whisperModelsDir = this.whisperManager?.getModelsDir?.();
+    if (!whisperModelsDir || !path.isAbsolute(whisperModelsDir)) {
+      return {
+        success: false,
+        code: "NOT_CONFIGURED",
+        error: "The Whisper model folder is not configured",
+      };
+    }
+
+    this._whisperImportsInFlight ??= new Set();
+
+    const checkBusyOrInstalled = (targetSize) => {
+      if (
+        this.localModelDownloadStatus?.has?.("whisper", targetSize) ||
+        this.whisperManager?.currentDownloadProcess?.model === targetSize
+      ) {
+        return {
+          success: false,
+          code: "DOWNLOAD_IN_PROGRESS",
+          error: "A download for this Whisper model is already in progress",
+        };
+      }
+      if (this._whisperImportsInFlight.has(targetSize)) {
+        return {
+          success: false,
+          code: "IMPORT_IN_PROGRESS",
+          error: "An import for this Whisper model is already in progress",
+        };
+      }
+      const entry = whisperModels[targetSize];
+      if (entry?.fileName && fs.existsSync(path.join(whisperModelsDir, entry.fileName))) {
+        return {
+          success: false,
+          code: "ALREADY_INSTALLED",
+          error: `${entry.fileName} is already installed`,
+        };
+      }
+      return null;
+    };
+
+    if (size) {
+      const preflight = checkBusyOrInstalled(size);
+      if (preflight) return preflight;
+      try {
+        await runLocalModelOperation(this.whisperManager, "transcription", size, async () => {});
+      } catch (error) {
+        return {
+          success: false,
+          code: error.code || "IMPORT_FAILED",
+          error: error.message,
+        };
+      }
+    }
+
+    const { dialog } = require("electron");
+    const parentWindow =
+      (event?.sender && BrowserWindow?.fromWebContents?.(event.sender)) ||
+      this.windowManager?.controlPanelWindow ||
+      null;
+    const dialogOptions = {
+      properties: ["openFile"],
+      filters: [{ name: "Whisper GGML (.bin)", extensions: ["bin"] }],
+    };
+    const picked = parentWindow
+      ? await dialog.showOpenDialog(parentWindow, dialogOptions)
+      : await dialog.showOpenDialog(dialogOptions);
+    if (picked?.canceled || !picked?.filePaths?.length) {
+      return { success: false, canceled: true };
+    }
+
+    const filePath = picked.filePaths[0];
+    const targetSize =
+      size ||
+      Object.entries(whisperModels).find(
+        ([, model]) => model?.fileName?.toLowerCase() === path.basename(filePath).toLowerCase()
+      )?.[0];
+
+    const voicesDir =
+      typeof app?.getPath === "function"
+        ? path.join(app.getPath("userData"), "accessibility", "voices")
+        : path.join(whisperModelsDir, ".voices");
+    const accessibilityModels = createAccessibilityModels({
+      voicesDir,
+      whisperModelsDir,
+      registryData: modelRegistryData,
+    });
+
+    if (!targetSize) {
+      const failed = await accessibilityModels.importWhisperModel({
+        filePath,
+        size: undefined,
+        replace: false,
+      });
+      if (await this._isGgufFile(filePath)) {
+        return {
+          success: false,
+          code: "GGUF_UNSUPPORTED",
+          error:
+            "GGUF models are not supported by Whisper. Choose a whisper.cpp GGML (.bin) model.",
+          supportedSizes,
+        };
+      }
+      return {
+        success: false,
+        code: failed.code || "UNKNOWN_WHISPER_SIZE",
+        error: failed.message,
+        supportedSizes: failed.supportedSizes || supportedSizes,
+      };
+    }
+
+    const busyOrInstalled = checkBusyOrInstalled(targetSize);
+    if (busyOrInstalled) return busyOrInstalled;
+
+    this._whisperImportsInFlight.add(targetSize);
+    try {
+      const result = await runLocalModelOperation(
+        this.whisperManager,
+        "transcription",
+        targetSize,
+        () =>
+          accessibilityModels.importWhisperModel({
+            filePath,
+            size: targetSize,
+            replace: false,
+          })
+      );
+
+      if (!result.ok) {
+        if (result.code === "INVALID_MODEL" && (await this._isGgufFile(filePath))) {
+          return {
+            success: false,
+            code: "GGUF_UNSUPPORTED",
+            error:
+              "GGUF models are not supported by Whisper. Choose a whisper.cpp GGML (.bin) model.",
+          };
+        }
+        return {
+          success: false,
+          code: result.code || "IMPORT_FAILED",
+          error: result.message,
+          supportedSizes: result.supportedSizes,
+        };
+      }
+
+      rememberInstalledModel("whisperModels", "", result.size);
+
+      let sizeBytes;
+      let sizeMb;
+      try {
+        const stats = await fs.promises.stat(result.destination);
+        sizeBytes = stats.size;
+        sizeMb = Math.round(stats.size / (1024 * 1024));
+      } catch {
+        // The file was already renamed into place; size metadata is best-effort.
+      }
+
+      return {
+        success: true,
+        model: result.size,
+        fileName: result.fileName,
+        path: result.destination,
+        size_bytes: sizeBytes,
+        size_mb: sizeMb,
+      };
+    } catch (error) {
+      debugLogger.error("Whisper model import failed", { error: error.message, size: targetSize });
+      return {
+        success: false,
+        code: error.code || "IMPORT_FAILED",
+        error: error.message,
+      };
+    } finally {
+      this._whisperImportsInFlight.delete(targetSize);
+    }
   }
 
   _syncStartupEnv(setVars, clearVars = []) {
@@ -4843,6 +5071,13 @@ class IPCHandlers {
     });
 
     ipcMain.handle("download-whisper-model", async (event, modelName) => {
+      if (this._whisperImportsInFlight?.has(modelName)) {
+        return {
+          success: false,
+          error: "An import for this Whisper model is already in progress",
+          code: "IMPORT_IN_PROGRESS",
+        };
+      }
       const hadActiveDownload = this.localModelDownloadStatus.has("whisper", modelName);
       this.localModelDownloadStatus.start("whisper", modelName);
       try {
@@ -4894,7 +5129,19 @@ class IPCHandlers {
       return this.whisperManager.listWhisperModels();
     });
 
+    ipcMain.handle("import-whisper-model", async (event, modelName) => {
+      return this._importWhisperModel(event, modelName);
+    });
+
     ipcMain.handle("delete-whisper-model", async (event, modelName) => {
+      if (this._whisperImportsInFlight?.has(modelName)) {
+        return {
+          model: modelName,
+          deleted: false,
+          success: false,
+          error: "Wait for the model import to finish before deleting it",
+        };
+      }
       return this.whisperManager.deleteWhisperModel(modelName);
     });
 

@@ -91,11 +91,11 @@ MCP uses newline-delimited JSON-RPC over stdio. Tool calls modify the same local
 
 ## Live captions and read aloud
 
-Use **Live captions** below Integrations to caption the default audio output, or choose a specific output under Settings. The overlay displays captions in four-second audio segments. For English-to-French captions, select English as the source, French as the output, and download Whisper Turbo and Qwen3 1.7B. French and English are supported in either direction.
+Use **Live captions** below Integrations to caption the default audio output, or choose a specific output under Settings. The overlay displays captions in four-second audio segments. For English-to-French captions, select English as the source, French as the output, and download Whisper Turbo and Qwen3 1.7B. English, French, Spanish and Portuguese are available as source and output languages.
 
 Use **Read aloud** to play pasted text, or enable the global shortcut (default **Ctrl+Shift+F9**) to read an active selection exposed through AT-SPI or the Linux primary selection. Choose a Piper voice for the output language. Install the optional [Piper TTS](https://github.com/OHF-Voice/piper1-gpl) command (for example with `pipx install piper-tts`) and select its executable in settings. Some distributions use the name Piper for a mouse configuration utility.
 
-The settings can download models or import a Whisper `.bin`, a translation `.gguf`, or a Piper voice with its adjacent `.onnx.json`. Inference runs locally. Whisper and the translation server unload after five seconds of inactivity in these features. Piper exits after synthesis.
+The settings can download models or import a whisper.cpp GGML `.bin`, a translation `.gguf`, or a Piper voice with its adjacent `.onnx.json`. Inference runs locally. Whisper and the translation server unload after five seconds of inactivity in these features. Piper exits after synthesis.
 
 ## Privacy and network behavior
 

@@ -7,6 +7,13 @@ const { isFromWindow } = require("../helpers/ipcSender");
 const WhisperManager = require("../helpers/whisper");
 const LlamaServer = require("../helpers/llamaServer");
 const { captureMonitor, listMonitors } = require("./liveAudio.cjs");
+const {
+  languageNames,
+  languages,
+  translationPrompt,
+  chooseVoice,
+} = require("./accessibilityLanguages.cjs");
+const { registryData } = require("../models/registryData.js");
 
 const defaultSettings = {
   captionsEnabled: false,
@@ -21,16 +28,29 @@ const defaultSettings = {
   speechTarget: "original",
   shortcut: "CommandOrControl+Shift+F9",
 };
-const languageNames = { en: "English", fr: "French" };
-const recognizers = {
+const recognitionLabels = {
+  tiny: "Whisper Tiny",
   base: "Whisper Base",
   small: "Whisper Small",
+  medium: "Whisper Medium",
+  large: "Whisper Large v3",
+  "large-q5": "Whisper Large v3 Q5",
   turbo: "Whisper Large v3 Turbo",
+  "turbo-q5": "Whisper Large v3 Turbo Q5",
 };
 const translators = {
   "qwen3-1.7b-q8_0": "Qwen3 1.7B Q8",
+  "qwen3.5-2b-q4_k_m": "Qwen3.5 2B Q4",
   "qwen3-4b-q4_k_m": "Qwen3 4B Q4",
+  "qwen3.5-4b-q4_k_m": "Qwen3.5 4B Q4",
+  "ministral-3-3b-instruct-2512-q4_k_m": "Ministral 3 3B Q4",
 };
+
+function availableRecognizers() {
+  return Object.entries(registryData.whisperModels).filter(([id]) =>
+    Object.hasOwn(recognitionLabels, id)
+  );
+}
 
 function preferences(value) {
   const result = { ...defaultSettings };
@@ -39,11 +59,11 @@ function preferences(value) {
     if (typeof value[key] === "boolean") result[key] = value[key];
   }
   for (const [key, allowed] of Object.entries({
-    recognition: Object.keys(recognizers),
-    captionSource: ["auto", "en", "fr"],
-    captionTarget: ["original", "en", "fr"],
-    speechSource: ["auto", "en", "fr"],
-    speechTarget: ["original", "en", "fr"],
+    recognition: availableRecognizers().map(([id]) => id),
+    captionSource: ["auto", ...languages],
+    captionTarget: ["original", ...languages],
+    speechSource: ["auto", ...languages],
+    speechTarget: ["original", ...languages],
   })) {
     if (allowed.includes(value[key])) result[key] = value[key];
   }
@@ -88,7 +108,7 @@ async function installAccessibility({
   const models = require("./accessibilityModels.cjs").createAccessibilityModels({
     voicesDir: path.join(userData, "accessibility", "voices"),
     whisperModelsDir: whisper.getModelsDir(),
-    registryData: require("../models/registryData.js").registryData,
+    registryData,
     piperPath,
     tmpRoot: process.env.XDG_RUNTIME_DIR || require("node:os").tmpdir(),
   });
@@ -108,6 +128,7 @@ async function installAccessibility({
       .map((name) => ({
         id: name,
         label: name.slice(0, -5),
+        language: "multi",
         installed: true,
       }));
   }
@@ -136,14 +157,16 @@ async function installAccessibility({
       .replace(/[^a-z0-9_.-]/gi, "_")
       .replace(/^[._-]+/, "")
       .slice(0, 80);
+    const id = (label || "model") + ".gguf";
     const temporary = path.join(ggufDir, "." + randomUUID() + ".part");
     try {
       await fs.copyFile(source, temporary, constants.COPYFILE_EXCL);
       await fs.chmod(temporary, 0o600);
-      await fs.link(temporary, path.join(ggufDir, (label || "model") + ".gguf"));
+      await fs.link(temporary, path.join(ggufDir, id));
     } finally {
       await fs.rm(temporary, { force: true });
     }
+    return id;
   }
 
   let registeredShortcut = "";
@@ -236,12 +259,7 @@ async function installAccessibility({
         gpuLayers: 99,
         signal: deadline,
       });
-      const input = source === "en" ? "anglais" : source === "fr" ? "français" : "fourni";
-      const quoted = text.replaceAll('"""', '" " "');
-      const prompt =
-        target === "fr"
-          ? `Traduis le texte ${input} suivant en français. Écris uniquement le texte en français.\n\nTexte ${input} : """${quoted}"""\nTraduction française :`
-          : `Translate the following ${languageNames[source] || "source"} text to English. Write only the English translation.\n\nSource: """${quoted}"""\nEnglish translation:`;
+      const prompt = translationPrompt(text, source, target);
       const result = await llama.inference([{ role: "user", content: prompt }], {
         temperature: 0.05,
         max_tokens: 1536,
@@ -368,6 +386,17 @@ async function installAccessibility({
           else chunks[chunks.length - 1] += segment;
         }
       }
+      const language =
+        chosen.speechTarget === "original" ? chosen.speechSource : chosen.speechTarget;
+      const { installed } = unwrap(await models.listVoices());
+      const activeVoice = chooseVoice(installed, chosen.voice, language);
+      if (!activeVoice) {
+        throw new Error(
+          languages.includes(language)
+            ? `Download or import a Piper voice for ${languageNames[language]}.`
+            : "Download or import the selected Piper voice."
+        );
+      }
       for (const chunk of chunks) {
         if (!chunk.trim()) continue;
         const translated = await translate(
@@ -382,7 +411,9 @@ async function installAccessibility({
         publish({ speech: "playing" });
         for (const part of translated.match(/[\s\S]{1,4500}/gu) ?? []) {
           if (part.trim())
-            unwrap(await models.speak(part, { voiceId: chosen.voice, signal: controller.signal }));
+            unwrap(
+              await models.speak(part, { voiceId: activeVoice.id, signal: controller.signal })
+            );
         }
       }
       publish({ speech: "idle" });
@@ -492,9 +523,12 @@ async function installAccessibility({
     const voices = unwrap(await models.listVoices());
     const engine = await models.detectPiper();
     return {
-      recognition: Object.entries(recognizers).map(([id, label]) => ({
+      recognition: availableRecognizers().map(([id, model]) => ({
         id,
-        label,
+        label: recognitionLabels[id],
+        sizeBytes: model.expectedSizeBytes,
+        language: "multi",
+        recommended: id === "turbo",
         installed: whisper.isModelDownloaded(id),
       })),
       translation: [
@@ -504,6 +538,9 @@ async function installAccessibility({
             return {
               id,
               label,
+              sizeBytes: info?.model.sizeBytes,
+              language: "multi",
+              recommended: id === defaultSettings.translator,
               installed:
                 !!info &&
                 (await catalog.checkModelValid(path.join(catalog.modelsDir, info.model.fileName))),
@@ -519,6 +556,9 @@ async function installAccessibility({
           .map((voice) => ({
             id: voice.id,
             label: voice.name,
+            language: voice.language,
+            locale: voice.locale,
+            sizeBytes: voice.size,
             installed: true,
           })),
       ],
@@ -530,7 +570,11 @@ async function installAccessibility({
   async function modelAction(kind, action, id) {
     assertLocalAllowed();
     const window = windowManager.controlPanelWindow;
-    if (action === "download" && kind === "recognition" && Object.hasOwn(recognizers, id)) {
+    if (
+      action === "download" &&
+      kind === "recognition" &&
+      availableRecognizers().some(([key]) => key === id)
+    ) {
       await whisperManager.downloadWhisperModel(id);
     } else if (action === "download" && kind === "translation" && Object.hasOwn(translators, id)) {
       await catalog.downloadModel(id);
@@ -544,16 +588,19 @@ async function installAccessibility({
       });
       if (picked.canceled) return;
       const file = picked.filePaths[0];
-      if (kind === "voice") unwrap(await models.importPiperVoice({ onnxPath: file }));
-      else if (kind === "recognition" && Object.hasOwn(recognizers, id)) {
-        const model = unwrap(await models.importWhisperModel({ filePath: file, size: id }));
+      if (kind === "voice") {
+        return unwrap(await models.importPiperVoice({ onnxPath: file })).voice.id;
+      }
+      if (kind === "recognition") {
+        const model = unwrap(await models.importWhisperModel({ filePath: file }));
         require("../helpers/installedModels").rememberInstalledModel(
           "whisperModels",
           "",
           model.size
         );
-      } else if (kind === "translation") await importTranslation(file);
-      else throw new Error("Choose a supported Whisper model before importing.");
+        return model.size;
+      }
+      return importTranslation(file);
     } else {
       throw new Error("Invalid model action.");
     }

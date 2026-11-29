@@ -1,4 +1,5 @@
 import LocalAccessibility from "./LocalAccessibility";
+import LocalLanguageModels from "./settings/LocalLanguageModels";
 import { useRegistryVersion } from "../hooks/useRegistryVersion";
 import WhisperIdleSettings from "./settings/WhisperIdleSettings";
 import { version as upstreamVersion } from "../../upstream.json";
@@ -1089,6 +1090,7 @@ function LlmsTabs({
       {agentAllowed && (
         <TabPanel active={tab === "chatIntelligence"}>{renderChatIntelligence()}</TabPanel>
       )}
+      <LocalLanguageModels />
       <LocalOffInstalledModels scope="llm" />
     </div>
   );

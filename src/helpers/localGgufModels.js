@@ -3,6 +3,10 @@ const fsp = require("node:fs/promises");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { readGgufMetadataFromFile } = require("./ggufMetadata");
+const {
+  IMPORTED_LOCAL_PROVIDER_ID: IMPORTED_PROVIDER,
+  isImportedLocalModelFileName,
+} = require("../models/importedLocalModel");
 
 // Text decoder families available in the bundled llama-server. Hub GGUF metadata also
 // covers audio, embeddings and vision weights, so the format alone is insufficient.
@@ -34,9 +38,7 @@ const TEXT_ARCHITECTURES = new Set([
   "deepseek3",
 ]);
 
-const IMPORTED_PROVIDER = "imported";
 const MIN_GGUF_BYTES = 1_000_000;
-const FILE_NAME = /^[a-z0-9][a-z0-9_.-]{0,159}\.gguf$/i;
 
 function ggufFileRefusal(fileName) {
   if (/-\d{5}-of-\d{5}\.gguf$/i.test(fileName)) return "split";
@@ -67,7 +69,7 @@ function listImportedModels(modelsDir) {
     throw error;
   }
   return entries.flatMap((entry) => {
-    if (!entry.isFile() || !FILE_NAME.test(entry.name)) return [];
+    if (!entry.isFile() || !isImportedLocalModelFileName(entry.name)) return [];
     const fileName = path.join(IMPORTED_PROVIDER, entry.name);
     const stat = fs.statSync(path.join(modelsDir, fileName), { throwIfNoEntry: false });
     if (!stat || stat.size <= MIN_GGUF_BYTES) return [];
@@ -87,7 +89,7 @@ function listImportedModels(modelsDir) {
 }
 
 async function stageImportedModel(modelsDir, name, writeStaged) {
-  if (!FILE_NAME.test(name) || ggufFileRefusal(name)) {
+  if (!isImportedLocalModelFileName(name) || ggufFileRefusal(name)) {
     throw Object.assign(new Error("Choose a standalone text GGUF model"), {
       code: "INVALID_MODEL",
     });

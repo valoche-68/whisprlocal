@@ -35,6 +35,29 @@ test("unknown catalog IDs keep ordinary validation errors for managed and unmana
   }
 });
 
+test("an imported GGUF id can run only as an unmanaged language model", async () => {
+  const { createLocalModelPolicyGate } = require("../../src/helpers/localModelPolicyGate");
+  const gateFor = (snapshot) =>
+    createLocalModelPolicyGate({
+      getPolicy: async () => snapshot,
+      getIdentity: () => 1,
+      getAppVersion: () => "1.11.1",
+    });
+  const imported = "imported:Personal-Model.gguf";
+  const unmanaged = gateFor({ success: true, managed: false });
+  unmanaged.release(await unmanaged.authorize("llm", imported));
+  await assert.rejects(
+    unmanaged.authorize("llm", "imported:../Personal-Model.gguf"),
+    /Unknown local model/
+  );
+  await assert.rejects(unmanaged.authorize("transcription", imported), /Unknown local model/);
+  const managed = gateFor({
+    ...state(),
+    policy: managedPolicy({ llm: { allowedModes: ["local"], allowedLocalModels: null } }),
+  });
+  await assert.rejects(managed.authorize("llm", imported), { code: "POLICY_MODEL_BLOCKED" });
+});
+
 test("a blank model is refused only under a managed policy; otherwise engine defaults apply", async () => {
   const { createLocalModelPolicyGate } = require("../../src/helpers/localModelPolicyGate");
   const gateFor = (snapshot) =>

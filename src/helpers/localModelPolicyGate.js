@@ -1,5 +1,6 @@
 const { AsyncLocalStorage } = require("node:async_hooks");
 const { isValidPolicyShape } = require("./policyValidation");
+const { isImportedLocalModelId } = require("../models/importedLocalModel");
 
 const operationContext = new AsyncLocalStorage();
 const LOCAL_POLICY_CODES = new Set([
@@ -55,7 +56,8 @@ function createLocalModelPolicyGate({
   function verdictFailure(verdict, scope, modelId) {
     if (!isResolvedVerdict(verdict) || !rules) return policyError("POLICY_UNRESOLVABLE");
     const isBlank = typeof modelId !== "string" || modelId.trim().length === 0;
-    if (!isBlank && !rules.isKnownLocalModelId(scope, modelId))
+    const imported = scope === "llm" && isImportedLocalModelId(modelId);
+    if (!isBlank && !imported && !rules.isKnownLocalModelId(scope, modelId))
       return new Error(`Unknown local model: ${modelId}`);
     // With nothing managing this user a blank model is the engine's default,
     // as it always was; only a managed policy has to know the exact model.
@@ -68,7 +70,8 @@ function createLocalModelPolicyGate({
     if (!rules.isPolicyActionAllowed(state)) return policyError("POLICY_APP_VERSION_BLOCKED");
     if (!rules.isModeAllowedByPolicy(state, scope, "local"))
       return policyError("POLICY_LOCAL_MODE_BLOCKED");
-    if (!rules.isLocalModelAllowedByPolicy(state, scope, modelId))
+    // The model manager resolves the file against the private installed inventory.
+    if (imported ? verdict.managed : !rules.isLocalModelAllowedByPolicy(state, scope, modelId))
       return policyError("POLICY_MODEL_BLOCKED");
     return null;
   }

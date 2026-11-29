@@ -13,6 +13,7 @@ import { usePolicySnapshot } from "../hooks/usePolicy";
 import { usePolicyStore } from "../stores/policyStore";
 import { isLocalModelAllowedByPolicy, localModelRowRefusal } from "../stores/policyRules";
 import { isListedModel } from "../models/legacyModels";
+import { IMPORTED_LOCAL_PROVIDER_ID, isImportedLocalModelId } from "../models/importedLocalModel";
 
 export interface LocalModel {
   id: string;
@@ -26,13 +27,6 @@ export interface LocalModel {
   downloaded?: boolean;
   recommended?: boolean;
   legacy?: boolean;
-}
-
-/** Provider id main reports for GGUF files the user imported or installed from the Hub. */
-export const IMPORTED_LOCAL_PROVIDER_ID = "imported";
-
-export function isImportedLocalModelId(modelId: string | null | undefined): boolean {
-  return typeof modelId === "string" && modelId.startsWith(`${IMPORTED_LOCAL_PROVIDER_ID}:`);
 }
 
 type InventoryModel = {

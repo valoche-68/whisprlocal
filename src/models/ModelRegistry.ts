@@ -10,6 +10,7 @@ import {
   isNoteRecordingOnlyTranscriptionModel,
   isUploadOnlyTranscriptionModel,
 } from "./appTranscriptionProviders.js";
+import { IMPORTED_LOCAL_PROVIDER_ID } from "./importedLocalModel";
 import { pickDefaultModelId } from "./providerDefaultModel";
 import { filterMeetingStreamingProviders } from "../helpers/meetingTranscriptionRouting";
 import type { InferenceMode } from "../types/electron";
@@ -296,7 +297,10 @@ export function isProviderValidForMode(provider: string, mode: InferenceMode): b
         modelRegistry.getCloudProviders().some((p) => p.id === provider)
       );
     case "local":
-      return provider === "imported" || modelRegistry.getAllProviders().some((p) => p.id === provider);
+      return (
+        provider === IMPORTED_LOCAL_PROVIDER_ID ||
+        modelRegistry.getAllProviders().some((p) => p.id === provider)
+      );
     case "enterprise":
       return isEnterpriseProvider(provider);
     default:

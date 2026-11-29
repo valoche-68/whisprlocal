@@ -61,8 +61,13 @@ const PREFLIGHT_MEASURE_FACTOR = 2;
 // ever made. Below it, refusing beats handing back a sentence and a half.
 const MIN_OUTPUT_TOKENS = 512;
 
-function getLocalProviders() {
-  return modelRegistryData.localProviders || [];
+const { IMPORTED_PROVIDER, listImportedModels } = require("./localGgufModels");
+
+function getLocalProviders(modelsDir) {
+  const providers = modelRegistryData.localProviders || [];
+  if (!modelsDir) return providers;
+  const models = listImportedModels(modelsDir);
+  return models.length ? [...providers, { id: IMPORTED_PROVIDER, name: "Imported", models }] : providers;
 }
 
 class ModelError extends Error {
@@ -150,7 +155,7 @@ class ModelManager {
     try {
       const modelEntries = [];
 
-      for (const provider of getLocalProviders()) {
+      for (const provider of getLocalProviders(this.modelsDir)) {
         for (const model of provider.models) {
           const modelPath = path.join(this.modelsDir, model.fileName);
           modelEntries.push({ model, provider, modelPath });
@@ -226,7 +231,7 @@ class ModelManager {
   }
 
   findModelById(modelId) {
-    for (const provider of getLocalProviders()) {
+    for (const provider of getLocalProviders(this.modelsDir)) {
       const model = provider.models.find((m) => m.id === modelId);
       if (model) {
         return { model, provider };

@@ -18,7 +18,7 @@ import { WHISPER_MODEL_INFO } from "../models/ModelRegistry";
 import { LOCAL_MODEL_REFUSAL_MESSAGE_KEYS } from "../stores/policyRules";
 import { openExternalLink } from "../utils/externalLinks";
 
-export type HuggingFaceModelKind = "whisper" | "translation" | "voice";
+export type HuggingFaceModelKind = "whisper" | "translation" | "language" | "voice";
 export type HuggingFaceModelSort =
   "trending" | "likes" | "popular" | "created" | "recent" | "largest" | "smallest";
 /** Parameter-count buckets: small < 3B, medium 3–8B, large > 8B. */
@@ -30,10 +30,19 @@ const SORTS_BY_KIND: Record<HuggingFaceModelKind, HuggingFaceModelSort[]> = {
   whisper: ["trending", "likes", "popular", "created", "recent"],
   // Parameter counts are only published for LLM-style repos, so size sorting stays here.
   translation: ["trending", "likes", "popular", "created", "recent", "largest", "smallest"],
+  language: ["trending", "likes", "popular", "created", "recent", "largest", "smallest"],
   voice: ["trending", "likes", "popular", "created", "recent"],
 };
 
 const PARAMETER_BUCKETS: HuggingFaceModelParameters[] = ["any", "small", "medium", "large"];
+
+/** Categories whose results are GGUF text models, with parameter counts to sort and filter on. */
+const hasParameters = (kind: HuggingFaceModelKind) => kind === "translation" || kind === "language";
+
+/** Files the main process said can be installed (or already are) for this category. */
+function compatibleFiles(listing: HuggingFaceModelFilesResult | null | undefined) {
+  return (listing?.files ?? []).filter((file) => file.downloadable || file.installed);
+}
 
 function parameterBucket(count: number | null | undefined): HuggingFaceModelParameters | null {
   if (typeof count !== "number" || !Number.isFinite(count) || count <= 0) return null;
@@ -92,6 +101,11 @@ export interface HuggingFaceModelRepo {
   /** Total parameter count when the Hub publishes it (safetensors/GGUF metadata). */
   parameters?: number | null;
   languages?: string[] | null;
+  /**
+   * Files the main process already checked for this result. When present, the repository is
+   * hidden unless it holds a compatible file, and opening it reuses this instead of listing again.
+   */
+  listing?: HuggingFaceModelFilesResult | null;
 }
 
 export interface HuggingFaceModelSearchResult {
@@ -120,6 +134,8 @@ export interface HuggingFaceModelFile {
   reason?: string | null;
   sizeBytes?: number | null;
   language?: string | null;
+  /** null uses the built-in pin for a curated voice. */
+  revision?: string | null;
 }
 
 export interface HuggingFaceModelFilesResult {
@@ -154,7 +170,8 @@ export interface HuggingFaceModelBridge {
   listHuggingFaceModelFiles?: (
     kind: HuggingFaceModelKind,
     repo: string,
-    revision?: string
+    revision?: string,
+    path?: string
   ) => Promise<HuggingFaceModelFilesResult>;
   downloadHuggingFaceModelFile?: (
     kind: HuggingFaceModelKind,
@@ -180,7 +197,7 @@ interface ResolvedBridge {
     sort: HuggingFaceModelSort,
     parameters: HuggingFaceModelParameters
   ) => Promise<HuggingFaceModelSearchResult>;
-  list: (repo: string, revision?: string) => Promise<HuggingFaceModelFilesResult>;
+  list: (repo: string, revision?: string, path?: string) => Promise<HuggingFaceModelFilesResult>;
   download: (request: {
     repo: string;
     path: string;
@@ -197,13 +214,16 @@ function resolveBridge(
   if (searchHuggingFaceModels && listHuggingFaceModelFiles && downloadHuggingFaceModelFile) {
     return {
       search: (query, sort, parameters) =>
-        kind === "translation"
+        hasParameters(kind)
           ? searchHuggingFaceModels(kind, query, sort, parameters)
           : searchHuggingFaceModels(kind, query, sort),
-      list: (repo, revision) =>
-        revision
-          ? listHuggingFaceModelFiles(kind, repo, revision)
-          : listHuggingFaceModelFiles(kind, repo),
+      // The requested file of a pasted link rides along so the main process can check that file.
+      list: (repo, revision, path) =>
+        path
+          ? listHuggingFaceModelFiles(kind, repo, revision, path)
+          : revision
+            ? listHuggingFaceModelFiles(kind, repo, revision)
+            : listHuggingFaceModelFiles(kind, repo),
       download: (request) => downloadHuggingFaceModelFile(kind, request),
     };
   }
@@ -306,6 +326,9 @@ function LanguageBadges({ languages }: { languages: (string | null | undefined)[
 
 type Message = { kind: "error" | "success"; text: string };
 
+/** Where a download comes from: a listing's repository, pinned to its revision when known. */
+type DownloadSource = { repo: string; revision?: string };
+
 // In-app Hugging Face browser for local models. The Hub is read anonymously by the main process,
 // which also decides what can be installed and where it goes; this view only presents results.
 export default function HuggingFaceWhisperBrowser({
@@ -322,17 +345,21 @@ export default function HuggingFaceWhisperBrowser({
       : undefined;
   const bridge = useMemo(() => resolveBridge(api, kind), [api, kind]);
   const isWhisper = kind === "whisper";
+  // Installed speech and language models are listed by pickers that refresh on this event.
+  const announcesModels = kind === "whisper" || kind === "language";
 
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const sortChoices = SORTS_BY_KIND[kind];
-  const supportsParameters = kind === "translation";
+  const supportsParameters = hasParameters(kind);
   const [sort, setSort] = useState<HuggingFaceModelSort>(DEFAULT_HUGGING_FACE_SORT);
   const [parameters, setParameters] = useState<HuggingFaceModelParameters>("any");
   const [exhaustive, setExhaustive] = useState(true);
   const [directResult, setDirectResult] = useState(false);
   const [repos, setRepos] = useState<HuggingFaceModelRepo[] | null>(null);
   const [listing, setListing] = useState<HuggingFaceModelFilesResult | null>(null);
+  // true when the listing came preverified with a search result: only compatible files show.
+  const [preverified, setPreverified] = useState(false);
   const [fileFilter, setFileFilter] = useState("");
   const [highlightPath, setHighlightPath] = useState<string | null>(null);
   const [busy, setBusy] = useState<"search" | "list" | null>(null);
@@ -366,6 +393,7 @@ export default function HuggingFaceWhisperBrowser({
     setDirectResult(false);
     setRepos(null);
     setListing(null);
+    setPreverified(false);
     setFileFilter("");
     setHighlightPath(null);
     setBusy(null);
@@ -402,6 +430,30 @@ export default function HuggingFaceWhisperBrowser({
         case "format":
           return t("transcription.huggingFace.reasons.format", {
             defaultValue: "Requires another engine",
+          });
+        case "split":
+          return t("huggingFaceBrowser.reasons.split", {
+            defaultValue: "Split into several files; only single-file models can be installed",
+          });
+        case "projector":
+          return t("huggingFaceBrowser.reasons.projector", {
+            defaultValue: "Vision projector, not a model on its own",
+          });
+        case "auxiliary":
+          return t("huggingFaceBrowser.reasons.auxiliary", {
+            defaultValue: "Helper file (adapter, draft or importance matrix), not a model",
+          });
+        case "architecture":
+          return t("huggingFaceBrowser.reasons.architecture", {
+            defaultValue: "Model architecture not supported by the local engine",
+          });
+        case "size":
+          return t("huggingFaceBrowser.reasons.size", {
+            defaultValue: "File size outside the supported range",
+          });
+        case "license":
+          return t("huggingFaceBrowser.reasons.license", {
+            defaultValue: "License does not allow installing it here",
           });
         default:
           return t("huggingFaceBrowser.reasons.unsupported", {
@@ -491,19 +543,66 @@ export default function HuggingFaceWhisperBrowser({
     [describeError]
   );
 
+  // A pasted link to one file: say plainly when that file is missing or cannot be installed.
+  const announceRequestedFile = useCallback(
+    (result: HuggingFaceModelFilesResult, requestedPath: string) => {
+      const file = result.files?.find((entry) => entry.path === requestedPath);
+      if (!file) {
+        setMessage({
+          kind: "error",
+          text: t("huggingFaceBrowser.requestedFile.missing", {
+            file: requestedPath,
+            defaultValue: "{{file}} is not a model file this category can install.",
+          }),
+        });
+      } else if (!file.downloadable && !file.installed) {
+        const reason = reasonText(file.reason);
+        setMessage({
+          kind: "error",
+          text: reason
+            ? t("huggingFaceBrowser.requestedFile.refused", {
+                file: requestedPath,
+                reason,
+                defaultValue: "{{file}} can't be installed: {{reason}}",
+              })
+            : t("huggingFaceBrowser.requestedFile.unsupported", {
+                file: requestedPath,
+                defaultValue: "{{file}} can't be installed for this category.",
+              }),
+        });
+      }
+    },
+    [reasonText, t]
+  );
+
   const openRepo = useCallback(
-    async (repoId: string, highlight: string | null = null, revision?: string) => {
+    async (
+      repoId: string,
+      highlight: string | null = null,
+      revision?: string,
+      preloaded?: HuggingFaceModelFilesResult | null
+    ) => {
       if (!bridge) return;
       const id = ++requestId.current;
-      setBusy("list");
       setMessage(null);
       setHighlightPath(highlight);
       setFileFilter("");
+      if (preloaded?.success) {
+        // Already checked by the main process with the search: no second round trip.
+        setBusy(null);
+        setPreverified(true);
+        setListing({ ...preloaded, repo: preloaded.repo ?? repoId });
+        return;
+      }
+      setBusy("list");
+      setPreverified(false);
       try {
-        const result = await bridge.list(repoId, revision);
+        const result = await bridge.list(repoId, revision, highlight ?? undefined);
         if (!mounted.current || id !== requestId.current) return;
-        if (result?.success) setListing({ ...result, repo: result.repo ?? repoId });
-        else {
+        if (result?.success) {
+          setListing({ ...result, repo: result.repo ?? repoId });
+          if (highlight) announceRequestedFile(result, highlight);
+        } else {
           setListing(null);
           failure(result);
         }
@@ -516,7 +615,7 @@ export default function HuggingFaceWhisperBrowser({
         if (mounted.current && id === requestId.current) setBusy(null);
       }
     },
-    [bridge, failure]
+    [announceRequestedFile, bridge, failure]
   );
 
   const runSearch = useCallback(
@@ -548,7 +647,14 @@ export default function HuggingFaceWhisperBrowser({
         setDirectResult(false);
         setExhaustive(result.exhaustive !== false);
         setRepos(result.repos ?? []);
-        setListing(null);
+        // The official voice catalogue is one repository. Show the individual voices
+        // immediately when there are several, so they each get their own download button.
+        const voices =
+          kind === "voice" && result.repos?.length === 1 ? result.repos[0].listing : undefined;
+        const showVoices = voices && (voices.files?.length ?? 0) > 1;
+        setListing(showVoices ? voices : null);
+        setPreverified(Boolean(showVoices));
+        setFileFilter("");
         setHighlightPath(null);
       } catch (error) {
         if (mounted.current && id === requestId.current) failure(null, error);
@@ -557,7 +663,7 @@ export default function HuggingFaceWhisperBrowser({
           setBusy((b) => (b === "search" ? null : b));
       }
     },
-    [bridge, failure, openRepo]
+    [bridge, failure, kind, openRepo]
   );
 
   // First open shows a browseable list right away, like a model catalog.
@@ -603,9 +709,10 @@ export default function HuggingFaceWhisperBrowser({
   }, [api, downloadingPath, isWhisper]);
 
   const download = useCallback(
-    async (file: HuggingFaceModelFile) => {
-      const repo = listing?.repo;
-      const revision = listing?.revision;
+    async (source: DownloadSource | null | undefined, file: HuggingFaceModelFile) => {
+      const repo = source?.repo;
+      const listingRevision = source?.revision;
+      const revision = file.revision === null ? undefined : (file.revision ?? listingRevision);
       if (!bridge || !repo || downloading) return;
       setDownloading({ repo, path: file.path, percentage: isWhisper ? 0 : null });
       setMessage(null);
@@ -615,7 +722,7 @@ export default function HuggingFaceWhisperBrowser({
         if (!mounted.current) return;
         const installedId = result?.model || result?.fileName;
         if (result?.success && installedId) {
-          if (isWhisper) window.dispatchEvent(new Event(LOCAL_MODELS_CHANGED_EVENT));
+          if (announcesModels) window.dispatchEvent(new Event(LOCAL_MODELS_CHANGED_EVENT));
           const name = (isWhisper && WHISPER_MODEL_INFO[installedId]?.name) || installedId;
           setMessage({
             kind: "success",
@@ -624,8 +731,13 @@ export default function HuggingFaceWhisperBrowser({
               defaultValue: "{{model}} is ready to select.",
             }),
           });
-          setListing((current) =>
-            current && current.repo === repo && (!revision || current.revision === revision)
+          const markInstalled = (
+            current: HuggingFaceModelFilesResult | null | undefined,
+            fallbackRepo?: string
+          ) =>
+            current &&
+            (current.repo ?? fallbackRepo) === repo &&
+            (!listingRevision || current.revision === listingRevision)
               ? {
                   ...current,
                   files: current.files?.map((entry) =>
@@ -634,6 +746,15 @@ export default function HuggingFaceWhisperBrowser({
                       : entry
                   ),
                 }
+              : current;
+          setListing((current) => markInstalled(current) ?? null);
+          setRepos((current) =>
+            current
+              ? current.map((entry) =>
+                  entry.listing
+                    ? { ...entry, listing: markInstalled(entry.listing, entry.id) }
+                    : entry
+                )
               : current
           );
           onInstalled?.(installedId);
@@ -653,16 +774,7 @@ export default function HuggingFaceWhisperBrowser({
         if (mounted.current) setDownloading(null);
       }
     },
-    [
-      bridge,
-      describeError,
-      downloading,
-      isWhisper,
-      listing?.repo,
-      listing?.revision,
-      onInstalled,
-      t,
-    ]
+    [announcesModels, bridge, describeError, downloading, isWhisper, onInstalled, t]
   );
 
   const highlightedRef = useRef<HTMLLIElement | null>(null);
@@ -679,7 +791,9 @@ export default function HuggingFaceWhisperBrowser({
         ? "Speech recognition models"
         : kind === "translation"
           ? "Translation models"
-          : "Voice models",
+          : kind === "language"
+            ? "Language models"
+            : "Voice models",
   });
   const kindDescription = t(`huggingFaceBrowser.kinds.${kind}.description`, {
     defaultValue:
@@ -687,10 +801,12 @@ export default function HuggingFaceWhisperBrowser({
         ? "Public whisper.cpp GGML (.bin) models from Hugging Face. Each file is checked before it is installed."
         : kind === "translation"
           ? "Public GGUF translation models from Hugging Face. Each file is checked before it is installed."
-          : "Public text-to-speech voices from Hugging Face. Each file is checked before it is installed.",
+          : kind === "language"
+            ? "Public GGUF text models from Hugging Face. Each file is checked before it is installed."
+            : "Public text-to-speech voices from Hugging Face. Each file is checked before it is installed.",
   });
 
-  const files = listing?.files ?? [];
+  const files = preverified ? compatibleFiles(listing) : (listing?.files ?? []);
   const fileNeedle = fileFilter.trim().toLowerCase();
   const visibleFiles = fileNeedle
     ? files.filter((file) =>
@@ -738,7 +854,14 @@ export default function HuggingFaceWhisperBrowser({
   const visibleRepos = repos
     ? directResult
       ? repos
-      : arrangeRepos(repos, sort, supportsParameters ? parameters : "any")
+      : arrangeRepos(
+          // A preverified repository with nothing installable is never worth a click.
+          repos.filter(
+            (repo) => !repo.listing?.success || compatibleFiles(repo.listing).length > 0
+          ),
+          sort,
+          supportsParameters ? parameters : "any"
+        )
     : null;
   const selectClass =
     "h-8 rounded-md border border-border bg-surface-1 px-2 text-xs text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 dark:border-border-subtle";
@@ -899,20 +1022,26 @@ export default function HuggingFaceWhisperBrowser({
                     const updated = formatDate(repo.lastModified);
                     const created = sort === "created" ? formatDate(repo.createdAt) : null;
                     const paramCount = formatParameters(repo.parameters);
+                    // Exactly one compatible variant: it downloads straight from the results.
+                    const variants = repo.listing?.success ? compatibleFiles(repo.listing) : [];
+                    const only = variants.length === 1 ? variants[0] : null;
+                    const onlyRepo = repo.listing?.repo ?? repo.id;
+                    const onlyDownloading =
+                      !!only && downloading?.repo === onlyRepo && downloading.path === only.path;
                     return (
-                      <li key={repo.id}>
+                      <li key={repo.id} className="flex items-center gap-1">
                         <button
                           type="button"
                           aria-current={selected ? "true" : undefined}
                           aria-label={repo.id}
                           data-repo={repo.id}
                           className={cn(
-                            "w-full rounded-md px-3 py-2 text-start transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
+                            "min-w-0 flex-1 rounded-md px-3 py-2 text-start transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
                             selected
                               ? "bg-primary/10"
                               : "hover:bg-muted/50 dark:hover:bg-surface-raised"
                           )}
-                          onClick={() => void openRepo(repo.id)}
+                          onClick={() => void openRepo(repo.id, null, undefined, repo.listing)}
                           disabled={busy !== null}
                         >
                           <span className="block truncate text-xs font-medium text-foreground">
@@ -982,6 +1111,58 @@ export default function HuggingFaceWhisperBrowser({
                             )}
                           </span>
                         </button>
+                        {only &&
+                          (only.installed ? (
+                            <span
+                              className="inline-flex shrink-0 items-center gap-1 px-2 text-xs text-success"
+                              data-testid={`${prefix}-repo-installed`}
+                            >
+                              <Check size={12} />
+                              {t("transcription.huggingFace.installedBadge", {
+                                defaultValue: "Installed",
+                              })}
+                            </span>
+                          ) : onlyDownloading ? (
+                            <span
+                              className="inline-flex shrink-0 items-center gap-1 px-2 text-xs text-muted-foreground"
+                              role="status"
+                              data-testid={`${prefix}-repo-progress`}
+                            >
+                              <Loader2 size={12} className="animate-spin" />
+                              {downloading?.percentage !== null &&
+                              downloading?.percentage !== undefined
+                                ? `${downloading.percentage}%`
+                                : t("huggingFaceBrowser.downloading", {
+                                    defaultValue: "Downloading…",
+                                  })}
+                            </span>
+                          ) : (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="me-1 h-7 shrink-0 px-2 text-xs"
+                              data-testid={`${prefix}-repo-download`}
+                              aria-label={t("huggingFaceBrowser.downloadVariant", {
+                                repo: repo.id,
+                                file: only.path,
+                                defaultValue: "Download {{file}} from {{repo}}",
+                              })}
+                              title={only.path}
+                              disabled={downloading !== null || busy !== null}
+                              onClick={() =>
+                                void download(
+                                  { repo: onlyRepo, revision: repo.listing?.revision },
+                                  only
+                                )
+                              }
+                            >
+                              <Download size={12} className="me-1" />
+                              {t("transcription.huggingFace.download", {
+                                defaultValue: "Download",
+                              })}
+                            </Button>
+                          ))}
                       </li>
                     );
                   })}
@@ -1006,6 +1187,7 @@ export default function HuggingFaceWhisperBrowser({
                       data-testid={`${prefix}-back`}
                       onClick={() => {
                         setListing(null);
+                        setPreverified(false);
                         setHighlightPath(null);
                       }}
                     >
@@ -1156,7 +1338,14 @@ export default function HuggingFaceWhisperBrowser({
                                   defaultValue: "Download",
                                 })} ${file.path}`}
                                 disabled={downloading !== null}
-                                onClick={() => void download(file)}
+                                onClick={() =>
+                                  void download(
+                                    listing.repo
+                                      ? { repo: listing.repo, revision: listing.revision }
+                                      : null,
+                                    file
+                                  )
+                                }
                               >
                                 <Download size={12} className="me-1" />
                                 {t("transcription.huggingFace.download", {

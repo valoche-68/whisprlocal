@@ -288,7 +288,7 @@ test("translation (generic bridge): sorts, parameter filter, normal browse vs di
     "smallest",
     "medium",
   ]);
-  assert.deepEqual(calls.at(-1), ["list", "translation", "org/tiny-mt", "v1.0"]);
+  assert.deepEqual(calls.at(-1), ["list", "translation", "org/tiny-mt", "v1.0", "model-Q8_0.gguf"]);
   assert.deepEqual(
     repoIds(),
     ["org/tiny-mt"],
@@ -342,4 +342,194 @@ test("voice (generic bridge): empty results and whisper-style sorts only", async
   assert.deepEqual(sorts, ["trending", "likes", "popular", "created", "recent"]);
   assert.equal($('[data-testid="hf-voice-parameters"]'), null);
   assert.match($('[role="dialog"]').textContent, /No repositories found/);
+});
+
+test("language (generic bridge): preverified listings hide, download from the row, or open at once", async (t) => {
+  const calls = [];
+  const sha = "b".repeat(40);
+  const listingOf = (repo, files) => ({ success: true, repo, revision: sha, files });
+  const repos = [
+    {
+      id: "org/no-match",
+      parameters: 4e9,
+      listing: listingOf("org/no-match", [
+        { path: "model-mmproj.gguf", downloadable: false, installed: false, reason: "projector" },
+      ]),
+    },
+    {
+      id: "org/one-variant",
+      parameters: 2e9,
+      listing: listingOf("org/one-variant", [
+        { path: "one-Q4_K_M.gguf", downloadable: true, installed: false, sizeBytes: 1.2e9 },
+        { path: "one-00001-of-00002.gguf", downloadable: false, installed: false, reason: "split" },
+      ]),
+    },
+    {
+      id: "org/two-variants",
+      parameters: 7e9,
+      listing: listingOf("org/two-variants", [
+        { path: "two-Q4_K_M.gguf", downloadable: true, installed: false },
+        { path: "two-Q8_0.gguf", downloadable: true, installed: false },
+        { path: "two-lora.gguf", downloadable: false, installed: false, reason: "auxiliary" },
+      ]),
+    },
+    { id: "org/unchecked" },
+  ];
+  happyWindow.electronAPI = {
+    searchHuggingFaceModels: async (...args) => {
+      calls.push(["search", ...args]);
+      return { success: true, repos };
+    },
+    listHuggingFaceModelFiles: async (...args) => {
+      calls.push(["list", ...args]);
+      return { success: true, repo: args[1], files: [] };
+    },
+    downloadHuggingFaceModelFile: async (...args) => {
+      calls.push(["download", ...args]);
+      return { success: true, model: args[1].path };
+    },
+  };
+
+  let changed = 0;
+  const onChanged = () => changed++;
+  happyWindow.addEventListener(LOCAL_MODELS_CHANGED_EVENT, onChanged);
+  t.after(() => happyWindow.removeEventListener(LOCAL_MODELS_CHANGED_EVENT, onChanged));
+  const installed = [];
+  const { $, $$ } = await mount(t, {
+    kind: "language",
+    testIdPrefix: "lm",
+    onInstalled: (id) => installed.push(id),
+  });
+
+  await click($('[data-testid="lm-open"]'));
+  assert.deepEqual(calls[0], ["search", "language", "", "trending", "any"]);
+  assert.match($('[role="dialog"]').textContent, /Language models/);
+  assert.deepEqual(
+    [...$('[data-testid="lm-sort"]').options].map((o) => o.value),
+    ["trending", "likes", "popular", "created", "recent", "largest", "smallest"],
+    "same sorts as translation"
+  );
+  assert.ok($('[data-testid="lm-parameters"]'), "same parameter filter as translation");
+
+  const repoIds = () =>
+    $$('[data-testid="lm-repos"] button[data-repo]').map((b) => b.getAttribute("data-repo"));
+  assert.deepEqual(
+    repoIds(),
+    ["org/one-variant", "org/two-variants", "org/unchecked"],
+    "a preverified repo without a compatible file is hidden; unchecked ones stay"
+  );
+
+  await choose($('[data-testid="lm-sort"]'), "largest");
+  assert.deepEqual(calls.at(-1), ["search", "language", "", "largest", "any"]);
+  assert.deepEqual(repoIds(), ["org/two-variants", "org/one-variant", "org/unchecked"]);
+  await choose($('[data-testid="lm-parameters"]'), "small");
+  assert.deepEqual(calls.at(-1), ["search", "language", "", "largest", "small"]);
+  assert.deepEqual(repoIds(), ["org/one-variant"]);
+  await choose($('[data-testid="lm-parameters"]'), "any");
+
+  // Exactly one compatible variant: Download sits on the result itself.
+  const rowDownloads = $$('[data-testid="lm-repo-download"]');
+  assert.equal(rowDownloads.length, 1, "only the single-variant repo downloads from the row");
+  assert.match(rowDownloads[0].getAttribute("aria-label"), /one-Q4_K_M\.gguf/);
+  await click(rowDownloads[0]);
+  assert.deepEqual(calls.at(-1), [
+    "download",
+    "language",
+    { repo: "org/one-variant", path: "one-Q4_K_M.gguf", revision: sha },
+  ]);
+  assert.equal(changed, 1, "installed language models announce the change");
+  assert.deepEqual(installed, ["one-Q4_K_M.gguf"]);
+  assert.ok($('[data-testid="lm-repo-installed"]'), "the row now reads Installed");
+  assert.equal($('[data-testid="lm-repo-download"]'), null);
+
+  // Several variants: opening reuses the preverified listing and shows only compatible files.
+  const listCalls = calls.filter((c) => c[0] === "list").length;
+  await click($('[data-testid="lm-repos"] button[data-repo="org/two-variants"]'));
+  assert.equal(calls.filter((c) => c[0] === "list").length, listCalls, "no second listing");
+  const files = $('[data-testid="lm-files"]');
+  assert.match(files.textContent, /two-Q4_K_M\.gguf/);
+  assert.match(files.textContent, /two-Q8_0\.gguf/);
+  assert.doesNotMatch(files.textContent, /two-lora\.gguf/, "incompatible files are not shown");
+  const variantDownloads = $$('[data-testid="lm-download"]');
+  assert.equal(variantDownloads.length, 2);
+  await click(variantDownloads[1]);
+  assert.deepEqual(calls.at(-1), [
+    "download",
+    "language",
+    { repo: "org/two-variants", path: "two-Q8_0.gguf", revision: sha },
+  ]);
+  assert.equal(changed, 2);
+
+  // A repo without a preverified listing is still listed on demand.
+  await click($('[data-testid="lm-back"]'));
+  await click($('[data-testid="lm-repos"] button[data-repo="org/unchecked"]'));
+  assert.deepEqual(calls.at(-1), ["list", "language", "org/unchecked"]);
+});
+
+test("pasted file link: requested path goes to list, refusals are specific", async (t) => {
+  const calls = [];
+  let nextSearch = null;
+  happyWindow.electronAPI = {
+    searchHuggingFaceModels: async (...args) => {
+      calls.push(["search", ...args]);
+      return nextSearch ?? { success: true, repos: [] };
+    },
+    listHuggingFaceModelFiles: async (...args) => {
+      calls.push(["list", ...args]);
+      return {
+        success: true,
+        repo: args[1],
+        files: [
+          { path: "good-Q4_K_M.gguf", downloadable: true, installed: false },
+          {
+            path: "model-mmproj-f16.gguf",
+            downloadable: false,
+            installed: false,
+            reason: "projector",
+          },
+        ],
+      };
+    },
+    downloadHuggingFaceModelFile: async () => ({ success: false }),
+  };
+
+  const { $ } = await mount(t, { kind: "language", testIdPrefix: "lk" });
+  await click($('[data-testid="lk-open"]'));
+  const query = $('[data-testid="lk-query"]');
+
+  nextSearch = { success: true, repo: "org/repo", path: "model-mmproj-f16.gguf" };
+  await ui.type(query, "https://huggingface.co/org/repo/blob/main/model-mmproj-f16.gguf");
+  await click($('[data-testid="lk-search"]'));
+  assert.deepEqual(
+    calls.at(-1),
+    ["list", "language", "org/repo", undefined, "model-mmproj-f16.gguf"],
+    "requested file is the 4th list argument, with no revision"
+  );
+  const highlighted = $('[data-testid="lk-files"] [data-highlighted="true"]');
+  assert.ok(highlighted, "the requested file is shown");
+  assert.match(highlighted.textContent, /model-mmproj-f16\.gguf/);
+  const refusal = $('[role="dialog"] [role="alert"]');
+  assert.ok(refusal, "an incompatible requested file is refused explicitly");
+  assert.match(refusal.textContent, /model-mmproj-f16\.gguf can't be installed: Vision projector/);
+
+  nextSearch = { success: true, repo: "org/repo", revision: "v2", path: "absent.gguf" };
+  await click($('[data-testid="lk-search"]'));
+  assert.deepEqual(calls.at(-1), ["list", "language", "org/repo", "v2", "absent.gguf"]);
+  assert.match(
+    $('[role="dialog"] [role="alert"]').textContent,
+    /absent\.gguf is not a model file this category can install/
+  );
+
+  nextSearch = { success: true, repo: "org/repo", path: "good-Q4_K_M.gguf" };
+  await click($('[data-testid="lk-search"]'));
+  assert.equal($('[role="dialog"] [role="alert"]'), null, "a compatible file is not refused");
+  assert.ok($('[data-testid="lk-files"] [data-highlighted="true"] [data-testid="lk-download"]'));
+
+  nextSearch = { success: true, repo: "org/repo" };
+  await click($('[data-testid="lk-search"]'));
+  assert.deepEqual(
+    calls.at(-1),
+    ["list", "language", "org/repo"],
+    "repo links keep the short call"
+  );
 });

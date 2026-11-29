@@ -439,6 +439,42 @@ test("translation download installs a verified pinned GGUF once", async (t) => {
   assert.equal(again.code, "ALREADY_INSTALLED");
 });
 
+test("language uses the text-generation category and exposes installed GGUFs to the model manager", async (t) => {
+  const { buildGguf, TYPE, LLAMA_3_2_3B_ENTRIES } = require("../helpers/harness/ggufFixtures");
+  const { listImportedModels } = require("../../src/helpers/localGgufModels");
+  const modelBytes = Buffer.concat([
+    buildGguf(
+      [...LLAMA_3_2_3B_ENTRIES, { key: "tokenizer.ggml.model", type: TYPE.STRING, value: "llama" }],
+      { tensorCount: 1 }
+    ),
+    Buffer.alloc(1_000_000),
+  ]);
+  const hubFake = fakeHub();
+  const repo = "Qwen/Example-GGUF";
+  const file = "Model-Q4_K_M.gguf";
+  translationRepo(hubFake, repo, { bytes: modelBytes });
+  const languageModelsDir = tmp(t);
+  const { api } = make(t, hubFake, {
+    languageModelsDir,
+    fetchJson: (url, options) => {
+      if (!url.includes("/api/models?")) return hubFake.fetchJson(url, options);
+      assert.deepEqual(new URL(url).searchParams.getAll("filter"), ["gguf", "text-generation"]);
+      return Promise.resolve([summary(repo, { params: 2e9 })]);
+    },
+  });
+  assert.equal((await api.search("language", "Example", "largest", "small")).repos[0].id, repo);
+  const listing = await api.list("language", repo);
+  assert.equal(listing.files.find((entry) => entry.path === file).downloadable, true);
+  const result = await api.download("language", { repo, path: file, revision: listing.revision });
+  assert.equal(result.success, true, result.error);
+  const [installed] = listImportedModels(languageModelsDir);
+  assert.equal(installed.id, result.model);
+  assert.deepEqual(fs.readFileSync(path.join(languageModelsDir, installed.fileName)), modelBytes);
+  const refreshed = await api.list("language", repo);
+  assert.equal(refreshed.files.find((entry) => entry.path === file).installed, true);
+  assert.equal((await api.download("language", { repo, path: file })).code, "ALREADY_INSTALLED");
+});
+
 test("translation download refuses untrusted, unsupported and corrupted files", async (t) => {
   const hubFake = fakeHub();
   translationRepo(hubFake, "Qwen/Test-GGUF");

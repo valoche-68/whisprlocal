@@ -7304,6 +7304,10 @@
       "voice": {
         "title": "Voix de lecture",
         "description": "Explore les voix Piper publiques au format ONNX."
+      },
+      "language": {
+        "title": "Modèles de langage",
+        "description": "Explore les modèles de texte GGUF publics à exécuter en local."
       }
     },
     "errors": {
@@ -7312,12 +7316,24 @@
       "unsupported": "Choisis un fichier compatible avec cette catégorie."
     },
     "reasons": {
-      "unsupported": "Nécessite un autre format ou moteur"
+      "unsupported": "Nécessite un autre format ou moteur",
+      "split": "Découpé en plusieurs fichiers ; seuls les modèles en un seul fichier peuvent être installés",
+      "projector": "Projecteur de vision, pas un modèle à lui seul",
+      "auxiliary": "Fichier auxiliaire (adaptateur, brouillon ou matrice d’importance), pas un modèle",
+      "architecture": "Architecture de modèle non prise en charge par le moteur local",
+      "size": "Taille de fichier hors de la plage prise en charge",
+      "license": "La licence ne permet pas de l’installer ici"
     },
     "downloads": "Téléchargements {{formatted}}",
     "likes": "J’aime {{formatted}}",
     "filterFiles": "Filtrer les fichiers par nom ou langue",
-    "noMatchingFiles": "Aucun fichier ne correspond à ce filtre."
+    "noMatchingFiles": "Aucun fichier ne correspond à ce filtre.",
+    "downloadVariant": "Télécharger {{file}} depuis {{repo}}",
+    "requestedFile": {
+      "missing": "{{file}} n’est pas un fichier de modèle installable dans cette catégorie.",
+      "refused": "Impossible d’installer {{file}} : {{reason}}",
+      "unsupported": "Impossible d’installer {{file}} dans cette catégorie."
+    }
   },
   "accessibility": {
     "spanish": "Espagnol",
@@ -7377,6 +7393,19 @@
       "starting": "Démarrage…",
       "playing": "Lecture en cours…",
       "error": "Arrêté"
+    }
+  },
+  "localLanguageImport": {
+    "providerName": "Importés",
+    "title": "Importer un modèle GGUF",
+    "description": "Ajoutez un fichier GGUF de texte autonome depuis cet ordinateur. Votre sélection actuelle est conservée.",
+    "button": "Importer un fichier .gguf",
+    "importing": "Importation…",
+    "success": "{{fileName}} importé. Votre sélection actuelle a été conservée — cliquez sur le modèle ci-dessus pour l’utiliser.",
+    "errors": {
+      "alreadyInstalled": "Ce modèle est déjà installé.",
+      "invalidModel": "Choisissez un modèle GGUF de texte autonome (pas de fichier fractionné, projecteur, LoRA ou brouillon).",
+      "generic": "Échec de l’importation : {{error}}"
     }
   }
 }

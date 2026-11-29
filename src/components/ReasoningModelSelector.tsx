@@ -9,9 +9,15 @@ import type {
   InferenceMode,
 } from "../types/electron";
 import { Button } from "./ui/button";
-import { CircleAlert, Cloud, Lock, Zap } from "./icons";
+import { CircleAlert, Cloud, Lock, Upload, Zap } from "./icons";
 import ModelCardList from "./ui/ModelCardList";
-import LocalModelPicker, { type LocalProvider } from "./LocalModelPicker";
+import LocalModelPicker, {
+  IMPORTED_LOCAL_PROVIDER_ID,
+  isImportedLocalModelId,
+  type LocalProvider,
+} from "./LocalModelPicker";
+import HuggingFaceWhisperBrowser from "./HuggingFaceWhisperBrowser";
+import { LOCAL_MODELS_CHANGED_EVENT } from "../hooks/useModelDownload";
 import { ProviderTabs, type ProviderTabItem } from "./ui/ProviderTabs";
 import OpenAICompatiblePanel from "./OpenAICompatiblePanel";
 import { API_ENDPOINTS } from "../config/constants";
@@ -342,6 +348,117 @@ function GpuStatusBadge() {
   return null;
 }
 
+type LanguageModelImportResult = {
+  success: boolean;
+  model?: string;
+  fileName?: string;
+  canceled?: boolean;
+  code?: string;
+  error?: string;
+};
+
+const notifyLocalModelsChanged = () => window.dispatchEvent(new Event(LOCAL_MODELS_CHANGED_EVENT));
+
+function languageImportErrorMessage(
+  t: ReturnType<typeof useTranslation>["t"],
+  result: Pick<LanguageModelImportResult, "code" | "error" | "fileName">
+): string {
+  switch (result.code) {
+    case "ALREADY_INSTALLED":
+      return t("localLanguageImport.errors.alreadyInstalled");
+    case "INVALID_MODEL":
+      return t("localLanguageImport.errors.invalidModel");
+    default:
+      return t("localLanguageImport.errors.generic", {
+        error: result.error || result.code || "",
+      });
+  }
+}
+
+/**
+ * Import a GGUF from disk or install one from the Hub. Neither changes the selection: the
+ * picker re-reads the inventory on LOCAL_MODELS_CHANGED_EVENT (the Hub browser fires it for
+ * the "language" kind itself) and lists the new file.
+ */
+function LocalLanguageModelImport() {
+  const { t } = useTranslation();
+  const [importing, setImporting] = useState(false);
+  const [feedback, setFeedback] = useState<{ kind: "error" | "success"; message: string } | null>(
+    null
+  );
+  const importApi = window.electronAPI?.importLanguageModel;
+
+  const handleImport = async () => {
+    if (importing || !importApi) return;
+    setImporting(true);
+    setFeedback(null);
+    try {
+      const result = await importApi();
+      if (!result || result.canceled) return;
+      if (result.success && result.model) {
+        notifyLocalModelsChanged();
+        setFeedback({
+          kind: "success",
+          message: t("localLanguageImport.success", {
+            fileName: result.fileName || result.model,
+          }),
+        });
+        return;
+      }
+      setFeedback({ kind: "error", message: languageImportErrorMessage(t, result) });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setFeedback({ kind: "error", message: languageImportErrorMessage(t, { error: message }) });
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      {importApi && (
+        <div
+          data-testid="language-gguf-import"
+          className="rounded-md border border-border bg-surface-1 p-2.5 space-y-2"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-xs font-medium text-foreground">
+                {t("localLanguageImport.title")}
+              </p>
+              <p className="text-xs leading-snug text-muted-foreground">
+                {t("localLanguageImport.description")}
+              </p>
+            </div>
+            <Button
+              type="button"
+              onClick={() => void handleImport()}
+              disabled={importing}
+              size="sm"
+              variant="outline"
+              className="h-8 shrink-0 px-3 text-xs"
+            >
+              <Upload size={12} className="me-1.5" />
+              {importing ? t("localLanguageImport.importing") : t("localLanguageImport.button")}
+            </Button>
+          </div>
+          {feedback && (
+            <p
+              role={feedback.kind === "error" ? "alert" : "status"}
+              className={`text-xs leading-snug ${
+                feedback.kind === "error" ? "text-destructive" : "text-success"
+              }`}
+            >
+              {feedback.message}
+            </p>
+          )}
+        </div>
+      )}
+      <HuggingFaceWhisperBrowser kind="language" testIdPrefix="hf-language" />
+    </div>
+  );
+}
+
 export default function ReasoningModelSelector({
   reasoningModel,
   setReasoningModel,
@@ -548,7 +665,10 @@ export default function ReasoningModelSelector({
   // Keyed by provider IDs, not the list, so a catalog update doesn't reset browsing.
   const localProviderIds = localProviders.map((p) => p.id).join("\n");
   useEffect(() => {
-    if (localProviderIds.split("\n").includes(localReasoningProvider)) {
+    if (
+      localReasoningProvider === IMPORTED_LOCAL_PROVIDER_ID ||
+      localProviderIds.split("\n").includes(localReasoningProvider)
+    ) {
       setSelectedMode("local");
       setSelectedLocalProvider(localReasoningProvider);
     } else if (CLOUD_PROVIDER_IDS.includes(localReasoningProvider)) {
@@ -575,7 +695,9 @@ export default function ReasoningModelSelector({
     }
     const provider =
       effectiveMode === "local"
-        ? (modelRegistry.getModel(modelId)?.provider.id ?? selectedLocalProvider)
+        ? isImportedLocalModelId(modelId)
+          ? IMPORTED_LOCAL_PROVIDER_ID
+          : (modelRegistry.getModel(modelId)?.provider.id ?? selectedLocalProvider)
         : displayedCloudProvider;
     setLocalReasoningProvider(provider);
     setReasoningModel(modelId);
@@ -588,11 +710,21 @@ export default function ReasoningModelSelector({
     setSelectedMode(newMode);
     const inferenceMode: InferenceMode = newMode === "local" ? "local" : "providers";
     setReasoningModeProp?.(inferenceMode);
-    if (!isProviderValidForMode(localReasoningProvider, inferenceMode)) {
+    const keepsImported =
+      inferenceMode === "local" && localReasoningProvider === IMPORTED_LOCAL_PROVIDER_ID;
+    if (!keepsImported && !isProviderValidForMode(localReasoningProvider, inferenceMode)) {
       setLocalReasoningProvider("");
       setReasoningModel("");
     }
   };
+
+  // Imported files are never in a workspace allow list, so they install only where policy
+  // would let one run (no managed restriction, local mode allowed, policy resolved).
+  const canInstallLanguageModels = isLocalModelAllowedByPolicy(
+    policyState,
+    "llm",
+    `${IMPORTED_LOCAL_PROVIDER_ID}:model.gguf`
+  );
 
   const handleCloudProviderChange = (provider: string) => {
     if (!providerAllowed(provider)) return;
@@ -760,6 +892,7 @@ export default function ReasoningModelSelector({
             modelType="llm"
             colorScheme="purple"
           />
+          {canInstallLanguageModels && <LocalLanguageModelImport />}
           <GpuStatusBadge />
         </>
       )}

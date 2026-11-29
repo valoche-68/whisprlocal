@@ -1354,7 +1354,7 @@ export interface HuggingFaceWhisperDownloadResult {
   error?: string;
 }
 
-export type HuggingFaceModelKind = "whisper" | "translation" | "voice";
+export type HuggingFaceModelKind = "whisper" | "translation" | "language" | "voice";
 export type HuggingFaceModelSort =
   "trending" | "likes" | "popular" | "created" | "recent" | "largest" | "smallest";
 export type HuggingFaceModelParameters = "any" | "small" | "medium" | "large";
@@ -1374,6 +1374,7 @@ export interface HuggingFaceModelSearchResult extends Omit<
       lastModified?: string | null;
       parameters?: number | null;
       languages?: string[] | null;
+      listing?: HuggingFaceModelFilesResult;
     }
   >;
 }
@@ -1385,6 +1386,7 @@ export interface HuggingFaceModelFilesResult extends Omit<HuggingFaceWhisperFile
       reason?: string | null;
       sizeBytes?: number | null;
       language?: string | null;
+      revision?: string | null;
     }
   >;
 }
@@ -2732,7 +2734,8 @@ declare global {
       listHuggingFaceModelFiles?: (
         kind: HuggingFaceModelKind,
         repo: string,
-        revision?: string
+        revision?: string,
+        filePath?: string
       ) => Promise<HuggingFaceModelFilesResult>;
       downloadHuggingFaceModelFile?: (
         kind: HuggingFaceModelKind,
@@ -2834,6 +2837,7 @@ declare global {
 
       // Local AI model management
       modelGetAll: () => Promise<LocalLLMModelStatus[]>;
+      importLanguageModel?: () => Promise<HuggingFaceWhisperDownloadResult & { canceled?: boolean }>;
       modelGetActiveDownloads: () => Promise<LocalModelDownloadStatus[]>;
       modelCheck: (modelId: string) => Promise<boolean>;
       modelDownload: (modelId: string) => Promise<{

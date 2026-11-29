@@ -28,6 +28,40 @@ export interface LocalModel {
   legacy?: boolean;
 }
 
+/** Provider id main reports for GGUF files the user imported or installed from the Hub. */
+export const IMPORTED_LOCAL_PROVIDER_ID = "imported";
+
+export function isImportedLocalModelId(modelId: string | null | undefined): boolean {
+  return typeof modelId === "string" && modelId.startsWith(`${IMPORTED_LOCAL_PROVIDER_ID}:`);
+}
+
+type InventoryModel = {
+  id: string;
+  name?: string;
+  size?: string;
+  sizeBytes?: number;
+  providerId?: string;
+  isDownloaded?: boolean;
+};
+
+// Installed imported GGUFs only exist on disk, so the inventory is their catalog.
+function importedModelsFrom(inventory: InventoryModel[]): LocalModel[] {
+  return inventory
+    .filter((m) => m.providerId === IMPORTED_LOCAL_PROVIDER_ID && m.isDownloaded && m.id)
+    .map((m) => ({
+      id: m.id,
+      name: m.name || m.id.slice(IMPORTED_LOCAL_PROVIDER_ID.length + 1),
+      size: m.size || "",
+      sizeBytes: m.sizeBytes,
+      description: "",
+      isDownloaded: true,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+const importedModelsKey = (models: LocalModel[]) =>
+  models.map((m) => `${m.id}\u0000${m.size}`).join("\n");
+
 export interface LocalProvider {
   id: string;
   name: string;
@@ -64,11 +98,25 @@ export default function LocalModelPicker({
     isLocalModelAllowedByPolicy(policy, scope, modelId);
   const [downloadedModels, setDownloadedModels] = useState<Set<string>>(new Set());
   const [inventoryLoaded, setInventoryLoaded] = useState(false);
+  const [importedModels, setImportedModels] = useState<LocalModel[]>([]);
   const loadDownloadedModelsRequestRef = useRef(0);
 
+  // Imported GGUFs get their own tab after the catalog's providers (LLM pickers only).
+  const pickerProviders = useMemo<LocalProvider[]>(() => {
+    if (modelType !== "llm" || importedModels.length === 0) return providers;
+    return [
+      ...providers.filter((provider) => provider.id !== IMPORTED_LOCAL_PROVIDER_ID),
+      {
+        id: IMPORTED_LOCAL_PROVIDER_ID,
+        name: t("localLanguageImport.providerName"),
+        models: importedModels,
+      },
+    ];
+  }, [providers, importedModels, modelType, t]);
+
   const knownModelIds = useMemo(
-    () => new Set(providers.flatMap((provider) => provider.models.map((model) => model.id))),
-    [providers]
+    () => new Set(pickerProviders.flatMap((provider) => provider.models.map((model) => model.id))),
+    [pickerProviders]
   );
 
   const { confirmDialog, showConfirmDialog, hideConfirmDialog } = useDialogs();
@@ -108,6 +156,13 @@ export default function LocalModelPicker({
               .filter((m: { isDownloaded?: boolean }) => m.isDownloaded)
               .map((m: { id: string }) => m.id)
           );
+          const imported = importedModelsFrom(result as InventoryModel[]);
+          if (requestId === loadDownloadedModelsRequestRef.current) {
+            // Keep the same array while nothing changed, so the ids derived from it stay stable.
+            setImportedModels((prev) =>
+              importedModelsKey(prev) === importedModelsKey(imported) ? prev : imported
+            );
+          }
         }
       }
       if (requestId === loadDownloadedModelsRequestRef.current) {
@@ -131,14 +186,15 @@ export default function LocalModelPicker({
         downloaded &&
         selectedModel &&
         isLocalModelAllowedByPolicy(usePolicyStore.getState(), scope, selectedModel) &&
-        knownModelIds.has(selectedModel) &&
+        (knownModelIds.has(selectedModel) ||
+          (modelType === "llm" && isImportedLocalModelId(selectedModel))) &&
         !downloaded.has(selectedModel)
       ) {
         onModelSelect("");
       }
     };
     initAndValidate();
-  }, [loadDownloadedModels, selectedModel, onModelSelect, knownModelIds, scope]);
+  }, [loadDownloadedModels, selectedModel, onModelSelect, knownModelIds, scope, modelType]);
 
   const handleDownloadComplete = useCallback(async () => {
     await loadDownloadedModels();
@@ -158,7 +214,10 @@ export default function LocalModelPicker({
     onModelsCleared: loadDownloadedModels,
   });
 
-  const allModels = useMemo(() => providers.flatMap((provider) => provider.models), [providers]);
+  const allModels = useMemo(
+    () => pickerProviders.flatMap((provider) => provider.models),
+    [pickerProviders]
+  );
   const selectionStateRef = useRef({ selectedModel, downloadedModels, knownModelIds });
 
   useEffect(() => {
@@ -206,7 +265,7 @@ export default function LocalModelPicker({
   const activeModels = allModels.filter((model) => downloads[model.id]);
   const isModelDownloaded = (model: LocalModel) =>
     inventoryLoaded ? downloadedModels.has(model.id) : model.isDownloaded || model.downloaded;
-  const listedProviders = providers.filter((provider) =>
+  const listedProviders = pickerProviders.filter((provider) =>
     provider.models.some(
       (model) =>
         (modelAllowed(model.id) || isModelDownloaded(model)) &&
@@ -219,7 +278,7 @@ export default function LocalModelPicker({
   const displayedProviderId = listedProviders.some((p) => p.id === selectedProvider)
     ? selectedProvider
     : (listedProviders[0]?.id ?? selectedProvider);
-  const currentProvider = providers.find((p) => p.id === displayedProviderId);
+  const currentProvider = pickerProviders.find((p) => p.id === displayedProviderId);
   const models = useMemo(() => currentProvider?.models || [], [currentProvider?.models]);
 
   return (

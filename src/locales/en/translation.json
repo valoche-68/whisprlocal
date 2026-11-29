@@ -7276,6 +7276,10 @@
       "voice": {
         "title": "Read-aloud voices",
         "description": "Explore public Piper ONNX voices."
+      },
+      "language": {
+        "title": "Language models",
+        "description": "Explore public GGUF text models to run locally."
       }
     },
     "errors": {
@@ -7284,12 +7288,24 @@
       "unsupported": "Choose a file compatible with this category."
     },
     "reasons": {
-      "unsupported": "Requires another model format or engine"
+      "unsupported": "Requires another model format or engine",
+      "split": "Split into several files; only single-file models can be installed",
+      "projector": "Vision projector, not a model on its own",
+      "auxiliary": "Helper file (adapter, draft or importance matrix), not a model",
+      "architecture": "Model architecture not supported by the local engine",
+      "size": "File size outside the supported range",
+      "license": "License does not allow installing it here"
     },
     "downloads": "Downloads {{formatted}}",
     "likes": "Likes {{formatted}}",
     "filterFiles": "Filter files by name or language",
-    "noMatchingFiles": "No files match this filter."
+    "noMatchingFiles": "No files match this filter.",
+    "downloadVariant": "Download {{file}} from {{repo}}",
+    "requestedFile": {
+      "missing": "{{file}} is not a model file this category can install.",
+      "refused": "{{file}} can't be installed: {{reason}}",
+      "unsupported": "{{file}} can't be installed for this category."
+    }
   },
   "accessibility": {
     "spanish": "Spanish",
@@ -7349,6 +7365,19 @@
       "starting": "Starting…",
       "playing": "Reading aloud…",
       "error": "Stopped"
+    }
+  },
+  "localLanguageImport": {
+    "providerName": "Imported",
+    "title": "Import a GGUF model",
+    "description": "Add a standalone text GGUF file from this computer. Your current selection is kept.",
+    "button": "Import .gguf file",
+    "importing": "Importing…",
+    "success": "Imported {{fileName}}. Your current selection was kept — click the model above to use it.",
+    "errors": {
+      "alreadyInstalled": "This model is already installed.",
+      "invalidModel": "Choose a standalone text GGUF model (not split, projector, LoRA or draft files).",
+      "generic": "Import failed: {{error}}"
     }
   }
 }

@@ -1878,6 +1878,41 @@ class IPCHandlers {
     }
   }
 
+  async _importLanguageModel(event) {
+    const window = this.windowManager?.controlPanelWindow;
+    if (!isFromWindow(event, window)) {
+      return { success: false, code: "UNAUTHORIZED_WINDOW", error: "Untrusted window" };
+    }
+    const policy = this.effectivePolicyManager.getCurrent();
+    if (!policy?.success || policy.managed) {
+      return { success: false, code: "POLICY_LOCAL_MODE_BLOCKED", error: "Local model imports are unavailable under device policy" };
+    }
+    try {
+      const { dialog } = require("electron");
+      const { canceled, filePaths } = await dialog.showOpenDialog(window, {
+        properties: ["openFile"],
+        filters: [{ name: "GGUF", extensions: ["gguf"] }],
+      });
+      if (canceled || !filePaths.length) return { success: false, canceled: true };
+      const source = filePaths[0];
+      const { ggufFileRefusal, importedName, stageImportedModel } = require("./localGgufModels");
+      const name = path.basename(source);
+      if (!name.toLowerCase().endsWith(".gguf") || ggufFileRefusal(name)) {
+        return { success: false, code: "INVALID_MODEL", error: "Choose a standalone text GGUF model" };
+      }
+      const stat = await fs.promises.stat(source);
+      if (!stat.isFile()) return { success: false, code: "INVALID_MODEL" };
+      const modelsDir = require("./modelManagerBridge").default.getModelsDir();
+      return await stageImportedModel(modelsDir, importedName(name), async (temp) => {
+        const space = await require("./downloadUtils").checkDiskSpace(path.dirname(temp), stat.size);
+        if (!space.ok) throw Object.assign(new Error("Not enough space for this model"), { code: "INSUFFICIENT_DISK_SPACE" });
+        await fs.promises.copyFile(source, temp, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);
+      });
+    } catch (error) {
+      return { success: false, code: error.code || "IMPORT_FAILED", error: error.message };
+    }
+  }
+
   // ---- Hugging Face discovery for local Whisper (public Hub API, no token) ----
 
   _hubDeps() {
@@ -1952,7 +1987,7 @@ class IPCHandlers {
     if (!isFromWindow(event, this.windowManager?.controlPanelWindow)) {
       return { success: false, code: "UNAUTHORIZED_WINDOW", error: "Untrusted window" };
     }
-    if (!["whisper", "translation", "voice"].includes(kind)) {
+    if (!["whisper", "translation", "language", "voice"].includes(kind)) {
       return { success: false, code: "INVALID_CATEGORY", error: "Unknown model category" };
     }
     if (kind !== "whisper" && action === "download") {
@@ -1967,10 +2002,17 @@ class IPCHandlers {
         const [input, sort, parameters] = args;
         const parsed = huggingFaceWhisperHub.parseHubQuery(input);
         if (parsed.repo) return { success: true, ...parsed };
+        if (kind === "voice") {
+          const listing = await this._getHuggingFaceAccessibility().browseVoices({ query: parsed.query });
+          if (!listing.success) return listing;
+          const files = listing.files.filter((file) => file.downloadable);
+          const repos = files.length ? [{ id: listing.repo, trusted: true, url: listing.url, listing: { ...listing, files } }] : [];
+          return { success: true, repos, exhaustive: listing.exhaustive };
+        }
         if (kind !== "whisper") {
-          return await this._getHuggingFaceAccessibility().search(
-            kind, parsed.query, sort, parameters
-          );
+          const result = await this._getHuggingFaceAccessibility().search(kind, parsed.query, sort, parameters);
+          if (!result.success) return result;
+          return await this._hubBrowseListings(event, kind, result);
         }
         const url = huggingFaceWhisperHub.discoveryUrl(parsed.query, sort);
         assertAllowed(url);
@@ -1982,18 +2024,59 @@ class IPCHandlers {
             repos.unshift({ id, trusted: true, url: huggingFaceWhisperHub.repoPageUrl(id) });
           }
         }
-        return { success: true, repos };
+        return await this._hubBrowseListings(event, kind, { success: true, repos });
       }
-      if (kind === "whisper") {
-        return action === "list"
-          ? await this._listHuggingFaceWhisperFiles(event, ...args)
-          : await this._downloadHuggingFaceWhisperFile(event, args[0]);
+      if (action === "list") {
+        const [repo, revision, filePath] = args;
+        if (kind === "whisper") {
+          const listing = await this._listHuggingFaceWhisperFiles(event, repo, revision, filePath);
+          if (!listing.success) return listing;
+          return { ...listing, files: listing.files.filter((file) => file.slot || file.path === filePath) };
+        }
+        const catalog = this._getHuggingFaceAccessibility();
+        if (kind === "voice" && repo === "rhasspy/piper-voices") {
+          return await catalog.browseVoices({ revision, path: filePath });
+        }
+        return await catalog.list(kind, repo, revision);
       }
-      const catalog = this._getHuggingFaceAccessibility();
-      return action === "list" ? await catalog.list(kind, ...args) : await catalog.download(kind, args[0]);
+      return kind === "whisper"
+        ? await this._downloadHuggingFaceWhisperFile(event, args[0])
+        : await this._getHuggingFaceAccessibility().download(kind, args[0]);
     } catch (error) {
       return this._hubRefusal(error);
     }
+  }
+
+  async _hubBrowseListings(event, kind, result) {
+    const candidates = result.repos.filter((repo) => repo.trusted);
+    const repos = [];
+    let firstFailure = null;
+    let listingSucceeded = false;
+    // Confirm files from the small, ranked list without flooding the Hub.
+    const checked = candidates.slice(0, 18);
+    for (let start = 0; start < checked.length; start += 6) {
+      const batch = await Promise.all(checked.slice(start, start + 6).map(async (repo) => {
+        const listing = kind === "whisper"
+          ? await this._listHuggingFaceWhisperFiles(event, repo.id)
+          : await this._getHuggingFaceAccessibility().list(kind, repo.id);
+        return { repo, listing };
+      }));
+      for (const { repo, listing } of batch) {
+        if (!listing.success) {
+          firstFailure ??= listing;
+          continue;
+        }
+        listingSucceeded = true;
+        const files = listing.files.filter((file) => file.downloadable && (kind !== "whisper" || file.slot));
+        if (files.length) repos.push({ ...repo, listing: { ...listing, files } });
+      }
+    }
+    if (firstFailure && !listingSucceeded) return firstFailure;
+    return {
+      ...result,
+      repos,
+      ...(firstFailure || checked.length < candidates.length ? { exhaustive: false } : {}),
+    };
   }
 
   _getHuggingFaceAccessibility() {
@@ -2002,6 +2085,8 @@ class IPCHandlers {
       const { createHuggingFaceAccessibility } = require("../local/huggingFaceAccessibility.cjs");
       this._huggingFaceAccessibility = createHuggingFaceAccessibility({
         userData: app.getPath("userData"),
+        languageModelsDir: require("./modelManagerBridge").default.getModelsDir(),
+        checkDiskSpace: require("./downloadUtils").checkDiskSpace,
         fetchJson,
         downloadFile,
       });
@@ -2038,7 +2123,7 @@ class IPCHandlers {
     }
   }
 
-  async _listHuggingFaceWhisperFiles(event, repoId, revision) {
+  async _listHuggingFaceWhisperFiles(event, repoId, revision, requestedPath) {
     if (!isFromWindow(event, this.windowManager?.controlPanelWindow)) {
       return { success: false, code: "UNAUTHORIZED_WINDOW", error: "Untrusted window" };
     }
@@ -2055,6 +2140,29 @@ class IPCHandlers {
         modelRegistryData?.whisperModels || {},
         this._hubInstalledWhisperSizes()
       );
+      const requested = listing.files.find((file) => file.path === requestedPath);
+      if (requested?.downloadable && !requested.slot) {
+        try {
+          const { WHISPER_GGML_HEADER_BYTES, parseWhisperGgmlHeader, classifyWhisperGgmlHeader } =
+            require("./whisperGgmlHeader");
+          const url = hub.resolveUrl(listing.repo, listing.revision, requested.path);
+          assertAllowed(url);
+          const head = await this._hubDeps().fetchHead(url, WHISPER_GGML_HEADER_BYTES);
+          const detection = classifyWhisperGgmlHeader(
+            parseWhisperGgmlHeader(head), modelRegistryData.whisperModels
+          );
+          if (detection.status !== "match") {
+            requested.downloadable = false;
+            requested.reason = detection.reason || "variant";
+          } else {
+            requested.slot = detection.size;
+            requested.installed = this._hubInstalledWhisperSizes().has(detection.size);
+          }
+        } catch {
+          requested.downloadable = false;
+          requested.reason = "unverifiable";
+        }
+      }
       return { success: true, ...listing };
     } catch (error) {
       return this._hubRefusal(error);
@@ -5578,8 +5686,8 @@ class IPCHandlers {
     ipcMain.handle("hf-models-search", (event, kind, query, sort, parameters) =>
       this._handleHuggingFaceModels(event, "search", kind, query, sort, parameters)
     );
-    ipcMain.handle("hf-models-list", (event, kind, repo, revision) =>
-      this._handleHuggingFaceModels(event, "list", kind, repo, revision)
+    ipcMain.handle("hf-models-list", (event, kind, repo, revision, filePath) =>
+      this._handleHuggingFaceModels(event, "list", kind, repo, revision, filePath)
     );
     ipcMain.handle("hf-models-download", (event, kind, request) =>
       this._handleHuggingFaceModels(event, "download", kind, request)
@@ -6759,6 +6867,8 @@ class IPCHandlers {
         return { success: false, error: error.message };
       }
     });
+
+    ipcMain.handle("import-language-model", (event) => this._importLanguageModel(event));
 
     ipcMain.handle("model-get-all", async () => {
       try {

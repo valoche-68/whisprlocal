@@ -296,7 +296,7 @@ export function isProviderValidForMode(provider: string, mode: InferenceMode): b
         modelRegistry.getCloudProviders().some((p) => p.id === provider)
       );
     case "local":
-      return modelRegistry.getAllProviders().some((p) => p.id === provider);
+      return provider === "imported" || modelRegistry.getAllProviders().some((p) => p.id === provider);
     case "enterprise":
       return isEnterpriseProvider(provider);
     default:

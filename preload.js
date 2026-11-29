@@ -516,8 +516,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
   downloadHuggingFaceWhisperFile: (request) => ipcRenderer.invoke("hf-whisper-download", request),
   searchHuggingFaceModels: (kind, query, sort, parameters) =>
     ipcRenderer.invoke("hf-models-search", kind, query, sort, parameters),
-  listHuggingFaceModelFiles: (kind, repo, revision) =>
-    ipcRenderer.invoke("hf-models-list", kind, repo, revision),
+  listHuggingFaceModelFiles: (kind, repo, revision, filePath) =>
+    ipcRenderer.invoke("hf-models-list", kind, repo, revision, filePath),
   downloadHuggingFaceModelFile: (kind, request) =>
     ipcRenderer.invoke("hf-models-download", kind, request),
   deleteWhisperModel: (modelName) => ipcRenderer.invoke("delete-whisper-model", modelName),
@@ -707,6 +707,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
 
   // Model management functions
   modelGetAll: () => ipcRenderer.invoke("model-get-all"),
+  importLanguageModel: () => ipcRenderer.invoke("import-language-model"),
   modelGetActiveDownloads: () => ipcRenderer.invoke("model-get-active-downloads"),
   modelCheck: (modelId) => ipcRenderer.invoke("model-check", modelId),
   modelDownload: (modelId) => ipcRenderer.invoke("model-download", modelId),

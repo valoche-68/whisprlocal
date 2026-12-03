@@ -1049,6 +1049,17 @@ for (const failing of ["flush", "base"]) {
 }
 
 // The note header's date and attendees dropdown in the tree the component returned.
+// Signed out (always, in WhisprLocal) the header offers a local Export menu instead of sharing.
+function localExportActions(tree, ids) {
+  const actions = [];
+  walk(tree, (node) => {
+    if (ids.includes(node.key) && typeof node.props.onSelect === "function") {
+      actions.push(node.props.onSelect);
+    }
+  });
+  return actions;
+}
+
 function findElementOfType(tree, type) {
   let found = null;
   walk(tree, (node) => {
@@ -1131,8 +1142,13 @@ test("transcript exports name the recorder only when the creator, or else the ow
       onExportTranscript: (...args) => exported.push(args),
     });
     await click("transcript");
-    const { exportOptions } = findElementOfType(latest(), ShareNoteDialog).props;
-    exportOptions.forEach((option) => option.onSelect());
+    const shareDialog = findElementOfType(latest(), ShareNoteDialog);
+    const exportActions = viewer.isSignedIn
+      ? shareDialog.props.exportOptions.map((option) => option.onSelect)
+      : localExportActions(latest(), formats);
+    if (!viewer.isSignedIn) assert.equal(shareDialog, null);
+    assert.equal(exportActions.length, formats.length);
+    exportActions.forEach((select) => select());
     assert.deepEqual(
       exported,
       formats.map((format) => [format, expectedLabel])
@@ -1543,6 +1559,11 @@ test("only the org's meeting switch shows a banner; other restrictions explain t
 });
 
 test("the copy-link segment opens sharing in place for Private and team notes", async (t) => {
+  globalThis.__noteEditorAuth = {
+    isSignedIn: true,
+    user: { id: "me", name: "Me", email: "me@example.com" },
+  };
+  t.after(() => delete globalThis.__noteEditorAuth);
   const { render, latest, unmount, vite } = await loadNoteEditor(t);
   const { loadSpaces } = await vite.ssrLoadModule("/stores/noteStore.ts");
   globalThis.window.electronAPI.getSpaces = async () => [
@@ -1576,6 +1597,27 @@ test("the copy-link segment opens sharing in place for Private and team notes", 
     assert.equal(dialog.props.note.space_id, note.space_id);
     assert.equal(dialog.props.note.cloud_id, note.cloud_id);
   }
+  await unmount();
+});
+
+test("signed out, the header offers local export only, with no cloud sharing", async (t) => {
+  const { render, latest, unmount, vite } = await loadNoteEditor(t);
+  const { default: ShareNoteDialog } = await vite.ssrLoadModule(
+    "/components/notes/ShareNoteDialog.tsx"
+  );
+  const exported = [];
+  await render(undefined, {
+    note: { ...NOTE, cloud_id: "backup-copy", is_shared: 1 },
+    onExportNote: (format) => exported.push(format),
+  });
+  const labels = [];
+  walk(latest(), (node) => {
+    if (typeof node.props["aria-label"] === "string") labels.push(node.props["aria-label"]);
+  });
+  assert.ok(!labels.includes("noteEditor.share.dialog.copyLink"));
+  assert.equal(findElementOfType(latest(), ShareNoteDialog), null);
+  localExportActions(latest(), ["md", "txt"]).forEach((select) => select());
+  assert.deepEqual(exported, ["md", "txt"]);
   await unmount();
 });
 

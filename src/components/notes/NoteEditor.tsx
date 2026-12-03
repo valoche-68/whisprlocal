@@ -6,6 +6,7 @@ import { openProviderSettings } from "../../utils/describeProviderError";
 import { meetingRecordingRefusal } from "../../stores/policyRules";
 import {
   Loader2,
+  Download,
   FileText,
   Sparkles,
   AlignLeft,
@@ -1417,25 +1418,58 @@ export default function NoteEditor({
                 />
               )}
               {canEditNote && isRecording && <MicMuteButton />}
-              <div className={cn(SPLIT_BUTTON_GROUP_CLASS, "h-[30px] shrink-0")}>
-                <button
-                  type="button"
-                  onClick={() => openShare("open")}
-                  className={cn(SPLIT_BUTTON_SEGMENT_CLASS, "gap-1.5 ps-2.5 pe-3")}
-                >
-                  <Lock size={13} className={isShared ? "text-primary" : "text-foreground/60"} />
-                  {t("noteEditor.share.button")}
-                </button>
-                <span aria-hidden="true" className={SPLIT_BUTTON_DIVIDER_CLASS} />
-                <button
-                  type="button"
-                  onClick={() => openShare("copy-link")}
-                  aria-label={t("noteEditor.share.dialog.copyLink")}
-                  className={cn(SPLIT_BUTTON_SEGMENT_CLASS, "w-[30px] justify-center")}
-                >
-                  <Link2 size={13} className="text-foreground/60" />
-                </button>
-              </div>
+              {!isSignedIn ? (
+                // WhisprLocal has no accounts: sharing needs the cloud, so only local export is offered.
+                exportOptions.length > 0 && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        className={cn(
+                          SPLIT_BUTTON_GROUP_CLASS,
+                          SPLIT_BUTTON_SEGMENT_CLASS,
+                          "h-[30px] shrink-0 gap-1.5 ps-2.5 pe-3"
+                        )}
+                      >
+                        <Download size={13} className="text-foreground/60" />
+                        {t("noteEditor.share.dialog.export")}
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" sideOffset={6} className="min-w-40 p-1">
+                      {exportOptions.map((option) => (
+                        <DropdownMenuItem
+                          key={option.id}
+                          onSelect={option.onSelect}
+                          className="text-xs gap-2 rounded-md px-2 py-1.5"
+                        >
+                          <FileText size={13} className="shrink-0 text-foreground/55" />
+                          {option.label}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )
+              ) : (
+                <div className={cn(SPLIT_BUTTON_GROUP_CLASS, "h-[30px] shrink-0")}>
+                  <button
+                    type="button"
+                    onClick={() => openShare("open")}
+                    className={cn(SPLIT_BUTTON_SEGMENT_CLASS, "gap-1.5 ps-2.5 pe-3")}
+                  >
+                    <Lock size={13} className={isShared ? "text-primary" : "text-foreground/60"} />
+                    {t("noteEditor.share.button")}
+                  </button>
+                  <span aria-hidden="true" className={SPLIT_BUTTON_DIVIDER_CLASS} />
+                  <button
+                    type="button"
+                    onClick={() => openShare("copy-link")}
+                    aria-label={t("noteEditor.share.dialog.copyLink")}
+                    className={cn(SPLIT_BUTTON_SEGMENT_CLASS, "w-[30px] justify-center")}
+                  >
+                    <Link2 size={13} className="text-foreground/60" />
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -1716,13 +1750,15 @@ export default function NoteEditor({
           slashCommands={actionCommands}
         />
       )}
-      <ShareNoteDialog
-        open={shareDialogOpen}
-        onOpenChange={setShareDialogOpen}
-        note={note}
-        exportOptions={exportOptions}
-        copyLinkOnOpen={shareIntent === "copy-link"}
-      />
+      {isSignedIn && (
+        <ShareNoteDialog
+          open={shareDialogOpen}
+          onOpenChange={setShareDialogOpen}
+          note={note}
+          exportOptions={exportOptions}
+          copyLinkOnOpen={shareIntent === "copy-link"}
+        />
+      )}
       {isTeamNote && space?.cloud_space_id && (
         <SpaceSettingsDialog
           space={space}

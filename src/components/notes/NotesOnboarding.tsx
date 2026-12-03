@@ -1,14 +1,8 @@
 import { useState, useEffect, useCallback } from "react";
-import { useShallow } from "zustand/react/shallow";
 import { useTranslation } from "react-i18next";
 import { Sparkles, Plus, ChevronRight, Zap, Loader2, Check, Monitor } from "../icons";
 import { Button } from "../ui/button";
 import { cn } from "../lib/utils";
-import {
-  selectPolicyEffectiveSettings,
-  selectResolvedLLMConfig,
-  useSettingsStore,
-} from "../../stores/settingsStore";
 import { useNotesOnboarding } from "../../hooks/useNotesOnboarding";
 import { NOTE_ACTION_LIMITS } from "../../helpers/builtinActions";
 import { useToast } from "../ui/useToast";
@@ -22,10 +16,9 @@ import {
 import { notesInputClass, notesTextareaClass } from "./shared";
 import { useDialogs } from "../../hooks/useDialogs";
 import { AlertDialog } from "../ui/dialog";
-import ReasoningModelSelector from "../ReasoningModelSelector";
+import InferenceConfigEditor from "../settings/InferenceConfigEditor";
 import { useSystemAudioPermission } from "../../hooks/useSystemAudioPermission";
 import { canManageSystemAudioInApp } from "../../utils/systemAudioAccess";
-import { usePolicySnapshot } from "../../hooks/usePolicy";
 import { PAGE_CONTENT_WIDTH_CLASS } from "../ui/pageWidth";
 import { PAGE_HERO_ICON_TILE_CLASS } from "../ui/surfaces";
 
@@ -40,30 +33,15 @@ interface NotesOnboardingProps {
 export default function NotesOnboarding({ onComplete }: NotesOnboardingProps) {
   const { t } = useTranslation();
   const { toast } = useToast();
-  const { isProUser, isProLoading, isLLMConfigured, complete } = useNotesOnboarding();
+  const { isLLMConfigured, complete } = useNotesOnboarding();
   const templates = useActionsOfKind("template");
-  const [llmExpanded, setLlmExpanded] = useState(!isLLMConfigured && !isProUser);
+  const [llmExpanded, setLlmExpanded] = useState(!isLLMConfigured);
   const [createExpanded, setCreateExpanded] = useState(false);
   const [actionName, setActionName] = useState("");
   const [actionDescription, setActionDescription] = useState("");
   const [actionPrompt, setActionPrompt] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [justCreated, setJustCreated] = useState(false);
-
-  const policyState = usePolicySnapshot();
-  const cleanupConfig = useSettingsStore(
-    useShallow((settings) =>
-      selectResolvedLLMConfig(
-        selectPolicyEffectiveSettings(settings, policyState),
-        "dictationCleanup"
-      )
-    )
-  );
-  const setCleanupModel = useSettingsStore((s) => s.setCleanupModel);
-  const setCleanupProvider = useSettingsStore((s) => s.setCleanupProvider);
-  const setCleanupMode = useSettingsStore((s) => s.setCleanupMode);
-  const setCleanupCloudBaseUrl = useSettingsStore((s) => s.setCleanupCloudBaseUrl);
-  const setCleanupCustomApiKey = useSettingsStore((s) => s.setCleanupCustomApiKey);
 
   const { alertDialog, hideAlertDialog } = useDialogs();
   const {
@@ -139,59 +117,47 @@ export default function NotesOnboarding({ onComplete }: NotesOnboardingProps) {
           </p>
         </div>
 
-        {/* LLM Configuration — non-Pro only, deferred until pro status is known */}
-        {!isProLoading && !isProUser && (
-          <div className={cn(CARD_CLASS, isLLMConfigured ? CARD_DONE_CLASS : CARD_IDLE_CLASS)}>
-            <button
-              type="button"
-              onClick={() => setLlmExpanded(!llmExpanded)}
-              aria-expanded={llmExpanded}
-              className="flex w-full items-center justify-between px-5 py-4 text-start"
-            >
-              <div className="flex items-center gap-3">
-                <Zap
-                  size={16}
-                  className={cn(isLLMConfigured ? "text-success/70" : "text-foreground/45")}
-                />
-                <span className="text-sm font-medium text-foreground">
-                  {t("notes.onboarding.llm.title")}
-                </span>
-                {isLLMConfigured && (
-                  <span className="text-xs font-medium text-success/70">
-                    {t("notes.onboarding.llm.configured")}
-                  </span>
-                )}
-              </div>
-              <ChevronRight
-                size={14}
-                className={cn(
-                  "text-foreground/45 transition-transform duration-200",
-                  llmExpanded ? "rotate-90" : "rtl:rotate-180"
-                )}
+        {/* Local or self-hosted model setup; WhisprLocal offers no cloud or BYOK modes. */}
+        <div className={cn(CARD_CLASS, isLLMConfigured ? CARD_DONE_CLASS : CARD_IDLE_CLASS)}>
+          <button
+            type="button"
+            onClick={() => setLlmExpanded(!llmExpanded)}
+            aria-expanded={llmExpanded}
+            className="flex w-full items-center justify-between px-5 py-4 text-start"
+          >
+            <div className="flex items-center gap-3">
+              <Zap
+                size={16}
+                className={cn(isLLMConfigured ? "text-success/70" : "text-foreground/45")}
               />
-            </button>
+              <span className="text-sm font-medium text-foreground">
+                {t("notes.onboarding.llm.title")}
+              </span>
+              {isLLMConfigured && (
+                <span className="text-xs font-medium text-success/70">
+                  {t("notes.onboarding.llm.configured")}
+                </span>
+              )}
+            </div>
+            <ChevronRight
+              size={14}
+              className={cn(
+                "text-foreground/45 transition-transform duration-200",
+                llmExpanded ? "rotate-90" : "rtl:rotate-180"
+              )}
+            />
+          </button>
 
-            {llmExpanded && (
-              <div className="space-y-4 px-5 pb-5" style={{ animation: "float-up 0.2s ease-out" }}>
-                <p className="text-sm leading-relaxed text-muted-foreground">
-                  {t("notes.onboarding.llm.description")}
-                </p>
+          {llmExpanded && (
+            <div className="space-y-4 px-5 pb-5" style={{ animation: "float-up 0.2s ease-out" }}>
+              <p className="text-sm leading-relaxed text-muted-foreground">
+                {t("notes.onboarding.llm.description")}
+              </p>
 
-                <ReasoningModelSelector
-                  reasoningModel={cleanupConfig.model}
-                  setReasoningModel={setCleanupModel}
-                  localReasoningProvider={cleanupConfig.provider}
-                  setLocalReasoningProvider={setCleanupProvider}
-                  cloudReasoningBaseUrl={cleanupConfig.cloudBaseUrl ?? ""}
-                  setCloudReasoningBaseUrl={setCleanupCloudBaseUrl}
-                  customReasoningApiKey={cleanupConfig.customApiKey ?? ""}
-                  setCustomReasoningApiKey={setCleanupCustomApiKey}
-                  setReasoningMode={setCleanupMode}
-                />
-              </div>
-            )}
-          </div>
-        )}
+              <InferenceConfigEditor scope="dictationCleanup" />
+            </div>
+          )}
+        </div>
 
         {/* System Audio Permission */}
         {shouldShowSystemAudioPermission && (

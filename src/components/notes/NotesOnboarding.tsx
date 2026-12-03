@@ -154,7 +154,7 @@ export default function NotesOnboarding({ onComplete }: NotesOnboardingProps) {
                 {t("notes.onboarding.llm.description")}
               </p>
 
-              <InferenceConfigEditor scope="dictationCleanup" />
+              <InferenceConfigEditor scope="dictationCleanup" allowedModes={["local"]} />
             </div>
           )}
         </div>

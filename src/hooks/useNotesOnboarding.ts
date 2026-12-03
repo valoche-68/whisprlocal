@@ -9,16 +9,16 @@ interface UseNotesOnboardingReturn {
   complete: () => void;
 }
 
-// WhisprLocal has no account plans or hosted modes: only a model the user set up
-// (local or self-hosted) counts as configured, never a leftover cloud selection.
+// This onboarding card configures an on-device model.
 export function useNotesOnboarding(): UseNotesOnboardingReturn {
   const policyState = usePolicySnapshot();
-  const { useCleanupModel, effectiveModel } = useSettingsStore(
+  const { useCleanupModel, effectiveModel, mode } = useSettingsStore(
     useShallow((settings) => {
       const effective = selectPolicyEffectiveSettings(settings, policyState);
       return {
         useCleanupModel: effective.useCleanupModel,
         effectiveModel: effective.cleanupModel,
+        mode: effective.cleanupMode,
       };
     })
   );
@@ -27,7 +27,7 @@ export function useNotesOnboarding(): UseNotesOnboardingReturn {
     () => localStorage.getItem("notesOnboardingComplete") === "true"
   );
 
-  const isLLMConfigured = useCleanupModel && !!effectiveModel;
+  const isLLMConfigured = mode === "local" && useCleanupModel && !!effectiveModel;
 
   const complete = useCallback(() => {
     localStorage.setItem("notesOnboardingComplete", "true");

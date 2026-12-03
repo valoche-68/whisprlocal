@@ -151,7 +151,18 @@ export default function InferenceConfigEditor({
 
   const setMode = setField("mode");
   const setProvider = setField("provider");
-  const setModel = setField("model");
+  const setModel = (model: string) => {
+    if (
+      model &&
+      allowedModes?.length === 1 &&
+      allowedModes[0] === "local" &&
+      config.mode !== "local"
+    ) {
+      setResolvedLLMConfig(scope, { model, mode: "local" });
+      return;
+    }
+    setField("model")(model);
+  };
 
   const renderModelSelector = (mode?: "cloud" | "local") => (
     <ReasoningModelSelector

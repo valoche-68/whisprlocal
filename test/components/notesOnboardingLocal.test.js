@@ -27,7 +27,7 @@ async function renderOnboarding(t, settings) {
       "/settings/InferenceConfigEditor": `
         import { createElement } from "react";
         export default function InferenceConfigEditor(props) {
-          return createElement("div", { "data-inference-scope": props.scope });
+          return createElement("div", { "data-inference-scope": props.scope, "data-allowed-modes": props.allowedModes?.join(",") });
         }
       `,
       "/ReasoningModelSelector": `
@@ -71,6 +71,7 @@ test("a leftover hosted cleanup selection is not configured and opens the local 
 
   assert.match(markup, /notes\.onboarding\.llm\.title/);
   assert.match(markup, /data-inference-scope="dictationCleanup"/);
+  assert.match(markup, /data-allowed-modes="local"/);
   assert.doesNotMatch(markup, /notes\.onboarding\.llm\.configured/);
   assert.doesNotMatch(markup, /cloud-reasoning-selector/);
 });

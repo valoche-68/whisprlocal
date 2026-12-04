@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "./ui/button";
+import { ConfirmDialog } from "./ui/dialog";
+import { useDialogs } from "../hooks/useDialogs";
 import { ModelCard, type ModelCardOption } from "./ui/ModelCardList";
 import { ProviderTabs } from "./ui/ProviderTabs";
 import { ProviderIcon } from "./ui/ProviderIcon";
@@ -21,6 +23,8 @@ export type AccessibilityModel = {
   language?: string;
   provider?: string;
   recommended?: boolean;
+  // Shared with dictation and the other local features: deleting it removes it there too.
+  shared?: boolean;
 };
 
 export type AccessibilityModelKind = "recognition" | "translation" | "voice";
@@ -76,6 +80,7 @@ export function AccessibilityModelPicker({
   importLabel,
   onSelect,
   onDownload,
+  onRemove,
   onImport,
 }: {
   kind: AccessibilityModelKind;
@@ -86,9 +91,11 @@ export function AccessibilityModelPicker({
   importLabel: string;
   onSelect: (id: string) => void;
   onDownload: (id: string) => void;
+  onRemove?: (id: string) => void;
   onImport: () => void;
 }) {
   const { t } = useTranslation();
+  const { confirmDialog, showConfirmDialog, hideConfirmDialog } = useDialogs();
   const busy = !!pending;
   const downloading = pending === `download-${kind}`;
 
@@ -121,6 +128,27 @@ export function AccessibilityModelPicker({
 
   const handleDownload = (id: string) => {
     if (!busy) onDownload(id);
+  };
+  const handleRemove = (id: string) => {
+    const model = list.find((item) => item.id === id && item.installed);
+    if (busy || !model || !onRemove) return;
+    const name = model.label || baseName(model.id);
+    showConfirmDialog({
+      title: t("accessibility.removeModel.title", { defaultValue: "Delete model" }),
+      description: model.shared
+        ? t("accessibility.removeModel.sharedDescription", {
+            name,
+            defaultValue:
+              "Delete {{name}}? It is also used by dictation and the other local features, so it will be removed for the whole app. You can download it again later.",
+          })
+        : t("accessibility.removeModel.description", {
+            name,
+            defaultValue: "Delete {{name}}? You can download or import it again later.",
+          }),
+      confirmText: t("common.delete"),
+      variant: "destructive",
+      onConfirm: () => onRemove(id),
+    });
   };
   const handleSelect = (id: string) => {
     if (!busy && list.some((model) => model.id === id && model.installed)) onSelect(id);
@@ -163,6 +191,15 @@ export function AccessibilityModelPicker({
           />
         </div>
       )}
+      {pending === `remove-${kind}` && (
+        <p
+          role="status"
+          className="mb-2 flex items-center gap-2 rounded-md bg-primary/8 px-2.5 py-2 text-xs font-medium text-foreground"
+        >
+          <Loader2 size={13} className="animate-spin text-primary" aria-hidden="true" />
+          {t("accessibility.removing", { defaultValue: "Deleting the model…" })}
+        </p>
+      )}
       {downloading && (
         <p
           role="status"
@@ -202,9 +239,9 @@ export function AccessibilityModelPicker({
                   isSelected={isSelected}
                   onSelect={handleSelect}
                   truncateDescription={!model.sizeBytes && !model.size && !!model.description}
-                  // Installed models are picked by clicking; the card only needs
-                  // its download action while the model is missing.
-                  onDownload={model.installed ? undefined : handleDownload}
+                  // Local mode: download while missing, delete once installed.
+                  onDownload={handleDownload}
+                  onDelete={onRemove ? handleRemove : undefined}
                 />
               </div>
             );
@@ -238,6 +275,16 @@ export function AccessibilityModelPicker({
         <Upload size={12} className="me-1.5" aria-hidden="true" />
         {importLabel}
       </Button>
+      <ConfirmDialog
+        open={confirmDialog.open}
+        onOpenChange={(open) => !open && hideConfirmDialog()}
+        title={confirmDialog.title}
+        description={confirmDialog.description}
+        confirmText={confirmDialog.confirmText}
+        cancelText={confirmDialog.cancelText}
+        onConfirm={confirmDialog.onConfirm}
+        variant={confirmDialog.variant}
+      />
     </div>
   );
 }

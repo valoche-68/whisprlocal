@@ -227,7 +227,8 @@ test("checks per browse and concurrent requests are bounded", async (t) => {
   const { api } = make(t, hubFake);
   const res = await api.browseVoices({ query: "dutch" });
   assert.equal(res.success, true);
-  assert.equal(res.exhaustive, false);
+  assert.ok(!("exhaustive" in res), "voices left for the next page are not skipped");
+  assert.equal(typeof res.nextCursor, "string");
   assert.equal(res.files.length, 12);
   assert.deepEqual(
     res.files.map((f) => f.slot),
@@ -326,4 +327,99 @@ test("network failures are reported and checked again next time", async (t) => {
   // A query that matches nothing is an empty list, not an error.
   const none = await api.browseVoices({ query: "klingon" });
   assert.deepEqual(none.files, []);
+});
+
+// ---- pagination ----
+
+async function allPages(api, options) {
+  const pages = [];
+  let cursor;
+  do {
+    const res = await api.browseVoices({ ...options, cursor });
+    assert.equal(res.success, true, res.error);
+    pages.push(res);
+    cursor = res.nextCursor;
+  } while (cursor && pages.length < 20);
+  return pages;
+}
+
+test("a query pages through every matching voice once, verified voices only", async (t) => {
+  const hubFake = fakeHub();
+  const voices = Array.from({ length: 30 }, (_, i) => ({
+    key: `nl_NL-v${String(i).padStart(2, "0")}-medium`,
+    lang: ["Dutch", "Nederlands", "Netherlands"],
+    ...(i % 7 === 3 ? { card: "* License: CC BY-NC 4.0\n" } : {}),
+  }));
+  piper(hubFake, voices);
+  const { api } = make(t, hubFake);
+  const pages = await allPages(api, { query: "dutch" });
+  assert.equal(pages.length, 3);
+  assert.equal(pages.at(-1).nextCursor, undefined);
+  const slots = pages.flatMap((p) => p.files.map((f) => f.slot));
+  assert.deepEqual(
+    slots,
+    voices.filter((_, i) => i % 7 !== 3).map((v) => v.key),
+    "Hub order kept, refused licenses left out, nothing repeated or lost"
+  );
+  assert.ok(pages.every((p) => p.revision === REV));
+  // Each voice was checked exactly once across the pages.
+  assert.equal(hubFake.requested.filter((u) => u.includes("/tree/")).length, 30);
+});
+
+test("a blank browse opens on curated voices, then pages the rest of voices.json", async (t) => {
+  const hubFake = fakeHub();
+  const voices = [
+    { key: "de_DE-thorsten-medium", lang: GERMAN },
+    { key: "de_DE-nc-medium", lang: GERMAN, card: "* License: CC BY-NC 4.0\n" },
+    { key: "fr_FR-other-medium", lang: ["French", "Français", "France"] },
+  ];
+  piper(hubFake, voices);
+  const { api } = make(t, hubFake);
+  const pages = await allPages(api, {});
+  assert.equal(pages.length, 2);
+  assert.deepEqual(
+    pages[0].files.map((f) => f.slot),
+    CURATED_VOICES.map((v) => v.id)
+  );
+  assert.deepEqual(
+    pages[1].files.map((f) => f.slot),
+    ["de_DE-thorsten-medium", "fr_FR-other-medium"]
+  );
+});
+
+test("voice cursors are bound to their query and keep the commit of the first page", async (t) => {
+  const hubFake = fakeHub();
+  const voices = Array.from({ length: 14 }, (_, i) => ({
+    key: `nl_NL-v${String(i).padStart(2, "0")}-medium`,
+    lang: ["Dutch", "Nederlands", "Netherlands"],
+  }));
+  piper(hubFake, voices, OTHER_REV);
+  piper(hubFake, voices);
+  // The default branch now points at another commit: page 2 still reads REV.
+  const first = await make(t, hubFake).api.browseVoices({ query: "dutch" });
+  const { api } = make(t, hubFake);
+  hubFake.json.set(`${HUB}/api/models/${PIPER_REPO}?blobs=true`, {
+    id: PIPER_REPO,
+    sha: OTHER_REV,
+    siblings: [],
+  });
+  hubFake.requested.length = 0;
+  const second = await api.browseVoices({ query: "Dutch", cursor: first.nextCursor });
+  assert.equal(second.success, true, second.error);
+  assert.equal(second.revision, REV);
+  assert.deepEqual(
+    second.files.map((f) => f.slot),
+    voices.slice(12).map((v) => v.key)
+  );
+  assert.ok(hubFake.requested.every((u) => !u.includes(OTHER_REV)));
+
+  for (const bad of [
+    { query: "german", cursor: first.nextCursor },
+    { query: "dutch", cursor: `${first.nextCursor}x` },
+    { query: "dutch", cursor: first.nextCursor.replace(/^./, "A") },
+    { query: "dutch", cursor: "not-a-cursor" },
+    { query: "dutch", revision: "main", cursor: first.nextCursor },
+    { path: pathOf("nl_NL-v00-medium"), cursor: first.nextCursor },
+  ])
+    assert.equal((await api.browseVoices(bad)).code, "INVALID_CURSOR", JSON.stringify(bad));
 });

@@ -1359,6 +1359,20 @@ export type HuggingFaceModelSort =
   "trending" | "likes" | "popular" | "created" | "recent" | "largest" | "smallest";
 export type HuggingFaceModelParameters = "any" | "small" | "medium" | "large";
 
+export interface HuggingFaceDownloadJob {
+  kind: HuggingFaceModelKind;
+  repo: string;
+  path: string;
+  revision?: string;
+  percentage: number | null;
+}
+
+export interface HuggingFaceDownloadState {
+  kind: HuggingFaceModelKind;
+  job: HuggingFaceDownloadJob | null;
+  finished?: { job: HuggingFaceDownloadJob; result: HuggingFaceWhisperDownloadResult };
+}
+
 export interface HuggingFaceModelSearchResult extends Omit<
   HuggingFaceWhisperSearchResult,
   "repos"
@@ -1367,6 +1381,8 @@ export interface HuggingFaceModelSearchResult extends Omit<
   path?: string;
   revision?: string;
   exhaustive?: boolean;
+  nextCursor?: string;
+  sortedWithinPage?: boolean;
   repos?: Array<
     Partial<HuggingFaceWhisperRepo> & {
       id: string;
@@ -2729,7 +2745,8 @@ declare global {
         kind: HuggingFaceModelKind,
         query: string,
         sort: HuggingFaceModelSort,
-        parameters?: HuggingFaceModelParameters
+        parameters?: HuggingFaceModelParameters,
+        cursor?: string
       ) => Promise<HuggingFaceModelSearchResult>;
       listHuggingFaceModelFiles?: (
         kind: HuggingFaceModelKind,
@@ -2737,6 +2754,10 @@ declare global {
         revision?: string,
         filePath?: string
       ) => Promise<HuggingFaceModelFilesResult>;
+      getHuggingFaceDownload?: (kind: HuggingFaceModelKind) => Promise<HuggingFaceDownloadJob | null>;
+      onHuggingFaceDownloadState?: (
+        callback: (event: unknown, state: HuggingFaceDownloadState) => void
+      ) => () => void;
       downloadHuggingFaceModelFile?: (
         kind: HuggingFaceModelKind,
         request: { repo: string; path: string; revision?: string }

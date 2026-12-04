@@ -629,11 +629,30 @@ function createAccessibilityModels(options = {}) {
     }
   }
 
+  // Removes one installed voice folder (curated or imported). A reading that uses it
+  // is stopped first; Piper is a short-lived process, so nothing else keeps it open.
   async function removeVoice(id) {
-    if (!SAFE_ID.test(String(id))) return fail("UNKNOWN_VOICE", "Unknown voice");
-    if (!(await voiceAt(id))) return fail("UNKNOWN_VOICE", "This voice is not installed");
-    await fsp.rm(path.join(voicesDir, id), { recursive: true, force: true });
-    return ok({ id });
+    try {
+      if (!SAFE_ID.test(String(id))) return fail("UNKNOWN_VOICE", "Unknown voice");
+      if (downloads.has(id)) return fail("BUSY", "Cancel the voice download before deleting it");
+      const voice = await voiceAt(id);
+      if (!voice) return fail("UNKNOWN_VOICE", "This voice is not installed");
+      const reading = current;
+      if (reading?.voiceId === id) {
+        reading.controller.abort();
+        await reading.promise.catch(() => {});
+      }
+      // Rename first so a concurrent synthesis or listing never sees a half-deleted voice.
+      const trash = path.join(
+        voicesDir,
+        `.${id}.${crypto.randomBytes(6).toString("hex")}.removing`
+      );
+      await fsp.rename(path.join(voicesDir, id), trash);
+      await fsp.rm(trash, { recursive: true, force: true });
+      return ok({ id, freedBytes: voice.size });
+    } catch (error) {
+      return errorResult(error, "REMOVE_FAILED");
+    }
   }
 
   function whisperCatalog() {
@@ -773,7 +792,7 @@ function createAccessibilityModels(options = {}) {
     const onAbort = () => controller.abort();
     signal?.addEventListener("abort", onAbort, { once: true });
     if (signal?.aborted) controller.abort();
-    const entry = { controller };
+    const entry = { controller, voiceId: String(voiceId || "") };
     entry.promise = (async () => {
       const synth = await synthesize(text, { voiceId, signal: controller.signal });
       if (!synth.ok) return synth;

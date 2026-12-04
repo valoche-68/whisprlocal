@@ -170,3 +170,218 @@ test("untrusted publishers are listed but never downloadable; gated repos are re
     (error) => error.code === "REPO_UNAVAILABLE"
   );
 });
+
+// ---- pasted links: specific refusals ----
+
+test("a refused link says why, before any request", () => {
+  const cases = {
+    "http://huggingface.co/author/model": "host",
+    "https://huggingface.co.example.com/author/model": "host",
+    "https://evil@huggingface.co/author/model": "host",
+    "https://huggingface.co:8443/author/model": "host",
+    "ftp://huggingface.co/author/model": "host",
+    "https://github.com/ggerganov/whisper.cpp": "host",
+    "https://huggingface.co/datasets/owner/data": "dataset",
+    "https://huggingface.co/spaces/owner/model": "space",
+    "huggingface.co/docs/hub/index": "not_model",
+    "https://huggingface.co/collections/owner/x": "not_model",
+    "https://huggingface.co/models?search=whisper": "listing",
+    "https://huggingface.co/": "listing",
+    "https://huggingface.co/owner": "repository",
+    "https://huggingface.co/owner/bad..name": "repository",
+    "https://huggingface.co/owner/model/discussions/4": "view",
+    "https://huggingface.co/owner/model/commits/main": "view",
+    "https://huggingface.co/owner/model/blob": "revision",
+    "https://huggingface.co/owner/model/tree/a%2Fb": "revision",
+    "https://huggingface.co/author/model/blob/main/folder%2Fmain.bin": "file",
+    "https://huggingface.co/author/model/blob/main": "file",
+    "https://huggingface.co/owner/model/blob/main/%E0%A4%A": "invalid",
+  };
+  for (const [input, reason] of Object.entries(cases)) {
+    assert.throws(
+      () => hub.parseHubQuery(input),
+      (error) =>
+        error.code === "INVALID_LINK" &&
+        error.reason === reason &&
+        error.message === hub.LINK_REFUSALS[reason],
+      input
+    );
+  }
+  // Accepted forms: hf.co, www., raw file views, folders.
+  assert.deepEqual(hub.parseHubQuery("https://hf.co/owner/model"), { repo: "owner/model" });
+  assert.deepEqual(hub.parseHubQuery("www.huggingface.co/owner/model/raw/main/a/b.onnx"), {
+    repo: "owner/model",
+    revision: "main",
+    path: "a/b.onnx",
+  });
+  assert.deepEqual(hub.parseHubQuery("https://huggingface.co/owner/model/tree/main/en"), {
+    repo: "owner/model",
+    revision: "main",
+  });
+  // Plain words that merely mention a host stay a search.
+  assert.deepEqual(hub.parseHubQuery("huggingface whisper"), { query: "huggingface whisper" });
+});
+
+test("a pasted file link must be a format the category can install", () => {
+  const link = (file) => hub.parseHubQuery(`https://huggingface.co/o/m/blob/main/${file}`);
+  assert.doesNotThrow(() => hub.assertLinkFormat("whisper", link("ggml-base.bin")));
+  assert.doesNotThrow(() => hub.assertLinkFormat("translation", link("m-Q4_K_M.gguf")));
+  assert.doesNotThrow(() => hub.assertLinkFormat("language", link("m-Q4_K_M.GGUF")));
+  assert.doesNotThrow(() => hub.assertLinkFormat("voice", link("de/x.onnx")));
+  assert.doesNotThrow(() => hub.assertLinkFormat("voice", { repo: "o/m", revision: "main" }));
+  for (const [kind, file] of [
+    ["whisper", "model.gguf"],
+    ["translation", "ggml-base.bin"],
+    ["voice", "de/x.onnx.json"],
+    ["language", "model.safetensors"],
+    ["unknown", "x.bin"],
+  ])
+    assert.throws(() => hub.assertLinkFormat(kind, link(file)), {
+      code: "INVALID_LINK",
+      reason: "format",
+    });
+});
+
+// ---- pagination ----
+
+test("cursors are signed and bound to the search that made them", () => {
+  const context = { k: "whisper", q: "ggml", s: "likes" };
+  const cursor = hub.encodeCursor({ x: context, c: "YWJj", o: 3 });
+  assert.deepEqual(hub.cursorPosition(hub.decodeCursor(cursor, context)), { c: "YWJj", o: 3 });
+  const [body, mac] = cursor.split(".");
+  const tampered = Buffer.from(
+    JSON.stringify({ x: context, c: "https://evil.example/", o: 3 })
+  ).toString("base64url");
+  for (const [bad, ctx] of [
+    [cursor, { ...context, q: "other" }],
+    [cursor, { ...context, s: "created" }],
+    [cursor, { ...context, k: "voice" }],
+    [`${tampered}.${mac}`, context],
+    [`${body}.${mac}.x`, context],
+    [`${body}x.${mac}`, context],
+    [body, context],
+    ["", context],
+    ["a".repeat(5000), context],
+    [null, context],
+    [{}, context],
+  ])
+    assert.throws(() => hub.decodeCursor(bad, ctx), { code: "INVALID_CURSOR" });
+  for (const position of [{ c: "a b" }, { c: 5 }, { o: -1 }, { o: 1.5 }, { o: 5000 }])
+    assert.throws(() => hub.cursorPosition(position), { code: "INVALID_CURSOR" });
+  assert.deepEqual(hub.cursorPosition({}), { c: null, o: 0 });
+});
+
+test("only the Hub's next link for the same listing yields a cursor", () => {
+  // As the Hub writes it: expand[] becomes expand, the cursor is appended.
+  const request = hub.discoveryUrl("ggml", "likes");
+  const next = new URL(request);
+  const answer = new URL(`${next.origin}${next.pathname}`);
+  for (const [key, value] of next.searchParams) answer.searchParams.append(key.replace("[]", ""), value);
+  answer.searchParams.set("cursor", "eyJhIjoxfQ==");
+  assert.deepEqual(hub.nextHubCursor(`<${answer}>; rel="next"`, request), {
+    cursor: "eyJhIjoxfQ==",
+    invalid: false,
+  });
+  assert.deepEqual(
+    hub.nextHubCursor(`<https://huggingface.co/api/models?x=1>; rel="prev", <${answer}>; rel="next"`, request).cursor,
+    "eyJhIjoxfQ=="
+  );
+  // Continuing a page keeps its own cursor out of the comparison.
+  assert.equal(hub.nextHubCursor(`<${answer}>; rel="next"`, hub.withHubCursor(request, "b2xk")).cursor, "eyJhIjoxfQ==");
+  assert.deepEqual(hub.nextHubCursor(null, request), { cursor: null, invalid: false });
+  assert.deepEqual(hub.nextHubCursor(`<${answer}>; rel="prev"`, request), { cursor: null, invalid: false });
+  const swap = (from, to) => `<${answer.toString().replace(from, to)}>; rel="next"`;
+  for (const header of [
+    swap("https://huggingface.co", "https://evil.example"),
+    swap("https://huggingface.co", "http://huggingface.co"),
+    swap("https://huggingface.co", "https://user@huggingface.co"),
+    swap("/api/models", "/api/datasets"),
+    swap("sort=likes", "sort=downloads"),
+    swap("search=ggml", "search=ggml&author=x"),
+    swap("limit=48", "limit=1000"),
+    swap("cursor=eyJhIjoxfQ%3D%3D", "cursor=%22%3E%3Cx"),
+    swap("cursor=eyJhIjoxfQ%3D%3D", "cursor=a&cursor=b"),
+    `<${answer}#frag>; rel="next"`,
+    `<not a url>; rel="next"`,
+    `<${answer}>; rel="next"`.padEnd(9000, " "),
+  ])
+    assert.equal(hub.nextHubCursor(header, request).invalid, true, header.slice(0, 120));
+  assert.throws(() => hub.withHubCursor(request, "../x"), { code: "INVALID_CURSOR" });
+  assert.equal(new URL(hub.withHubCursor(request, "YQ==")).searchParams.get("cursor"), "YQ==");
+  assert.throws(() => hub.discoveryUrl("x", "largest"), { code: "INVALID_SORT" });
+});
+
+test("the page collector keeps Hub order and resumes exactly where it stopped", async () => {
+  // 3 Hub pages of 5; even items are candidates, multiples of 4 verify.
+  const pages = [0, 1, 2].map((p) => Array.from({ length: 5 }, (_, i) => p * 5 + i));
+  const fetchPage = async (c) => {
+    const index = c === null ? 0 : Number(c.slice(1));
+    return { items: pages[index], next: index + 1 < pages.length ? `p${index + 1}` : null };
+  };
+  const accept = (n) => (n % 2 === 0 ? { id: n } : null);
+  const verified = [];
+  const verify = async ({ id }) => {
+    verified.push(id);
+    return id % 4 === 0 ? { id } : null;
+  };
+  const seen = [];
+  let start = { c: null, o: 0 };
+  for (let calls = 0; start && calls < 10; calls++) {
+    const page = await hub.collectHubPage({ start, fetchPage, accept, verify, pageSize: 2, concurrency: 2 });
+    assert.equal(page.exhaustive, true);
+    assert.ok(page.results.length <= 2);
+    seen.push(...page.results.map((r) => r.id));
+    start = page.next;
+  }
+  assert.deepEqual(seen, [0, 4, 8, 12]);
+  assert.deepEqual(verified.filter((n) => n % 4 === 0), [0, 4, 8, 12], "each kept entry checked once");
+
+  // The verification budget stops at the next candidate, which the next call checks first.
+  const budget = await hub.collectHubPage({ fetchPage, accept, verify: async ({ id }) => ({ id }), maxVerifications: 3, concurrency: 2 });
+  assert.deepEqual(budget.results.map((r) => r.id), [0, 2, 4]);
+  assert.deepEqual(budget.next, { c: "p1", o: 1 });
+  // The Hub page budget too.
+  const pagesOnly = await hub.collectHubPage({ fetchPage, accept, verify: async () => null, maxPages: 2 });
+  assert.deepEqual(pagesOnly.next, { c: "p2", o: 0 });
+  // Lead entries come first, on top of the Hub's.
+  const lead = await hub.collectHubPage({ fetchPage, accept, verify: async (c) => c, lead: [{ id: "x" }], pageSize: 2 });
+  assert.deepEqual(lead.results.map((r) => r.id), ["x", 0]);
+});
+
+test("the page collector skips failed checks and throws when all of them failed", async () => {
+  const fetchPage = async () => ({ items: [1, 2, 3], next: null, invalidNext: false });
+  const boom = Object.assign(new Error("down"), { code: "HUB_UNAVAILABLE" });
+  const some = await hub.collectHubPage({
+    fetchPage,
+    accept: (n) => ({ id: n }),
+    verify: async ({ id }) => {
+      if (id === 2) throw boom;
+      return { id };
+    },
+  });
+  assert.deepEqual(some.results.map((r) => r.id), [1, 3]);
+  assert.equal(some.exhaustive, false);
+  assert.equal(some.next, null);
+  await assert.rejects(
+    hub.collectHubPage({ fetchPage, accept: (n) => ({ id: n }), verify: async () => { throw boom; } }),
+    { code: "HUB_UNAVAILABLE" }
+  );
+  const flagged = await hub.collectHubPage({
+    fetchPage: async () => ({ items: [1], next: null, invalidNext: true }),
+    accept: (n) => ({ id: n }),
+    verify: async (c) => c,
+  });
+  assert.equal(flagged.exhaustive, false);
+});
+
+test("a Hub page answer must be a list", async () => {
+  const base = hub.discoveryUrl("x", "likes");
+  await assert.rejects(
+    hub.readHubPage(async () => ({ data: { error: "x" }, link: null }), base, null),
+    { code: "INVALID_RESPONSE" }
+  );
+  const urls = [];
+  const page = await hub.readHubPage(async (url) => (urls.push(url), { data: [1], link: null }), base, "YQ==");
+  assert.deepEqual(page, { items: [1], next: null, invalidNext: false });
+  assert.equal(new URL(urls[0]).searchParams.get("cursor"), "YQ==");
+});

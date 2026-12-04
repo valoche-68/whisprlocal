@@ -94,6 +94,8 @@ async function installAccessibility({
   cuda,
   vulkan,
   livePolicy,
+  configureModelRemoval,
+  beforeRecognitionRemoval,
 }) {
   const config = path.join(app.getPath("userData"), "accessibility.json");
   const recognizer = createCaptionRecognition({ whisperManager, parakeetManager, cuda, vulkan });
@@ -610,7 +612,9 @@ async function installAccessibility({
     const voices = unwrap(await models.listVoices());
     const engine = await models.detectPiper();
     return {
-      recognition: recognizer.listModels(),
+      // Recognition and stock translation models are the app's shared files: deleting
+      // one here removes it for dictation and the other local features too.
+      recognition: recognizer.listModels().map((model) => ({ ...model, shared: true })),
       translation: [
         ...(await Promise.all(
           Object.entries(translators).map(async ([id, label]) => {
@@ -621,6 +625,7 @@ async function installAccessibility({
               sizeBytes: info?.model.sizeBytes,
               language: "multi",
               recommended: id === defaultSettings.translator,
+              shared: true,
               installed:
                 !!info &&
                 (await catalog.checkModelValid(path.join(catalog.modelsDir, info.model.fileName))),
@@ -648,7 +653,89 @@ async function installAccessibility({
     };
   }
 
+  // Frees what the accessibility features hold for one translation model before its
+  // file goes: captions and a reading that translate with it stop, and the
+  // accessibility llama-server unloads it. Other models and features keep running.
+  async function releaseTranslationModel(id, modelPath) {
+    if (settings.translator === id) {
+      if (capture) await stopCaptions();
+      if (speaking) {
+        speaking.abort();
+        for (let i = 0; speaking && i < 250; i++) await new Promise((r) => setTimeout(r, 20));
+      }
+    }
+    if (llama.modelPath !== modelPath && llama.startingRequest?.modelPath !== modelPath) return;
+    llama.cancelInference();
+    await translationQueue;
+    await llama.stopIfServing(modelPath);
+  }
+
+  configureModelRemoval?.(async (kind, id, modelPath) => {
+    if (kind === "recognition" && settings.recognition === id) {
+      if (capture || stopping) await stopCaptions();
+      else await recognizer.stop();
+    }
+    if (kind === "llm" && Object.hasOwn(translators, id)) {
+      await releaseTranslationModel(id, modelPath);
+    }
+  });
+
+  const removing = new Set();
+
+  // Removes one installed model of an accessibility kind. Shared stock models
+  // (registry Whisper/Parakeet and translation GGUFs) go through the app's normal
+  // delete path, so dictation and the model pickers forget them the same way.
+  async function removeModel(kind, id) {
+    if (typeof id !== "string" || !id) throw new Error("Invalid model.");
+    const key = `${kind}:${id}`;
+    if (removing.has(key)) throw new Error("This model is already being removed.");
+    removing.add(key);
+    try {
+      if (kind === "recognition") {
+        await beforeRecognitionRemoval?.(id);
+        if (!recognizer.resolveModel(id)) throw new Error("Unknown recognition model.");
+        if (capture) await stopCaptions();
+        const result = await recognizer.remove(id);
+        if (!result.success) throw new Error(result.error);
+        return { kind, id, removed: true, freedBytes: result.freedBytes };
+      }
+      if (kind === "voice") {
+        const result = unwrap(await models.removeVoice(id));
+        return { kind, id, removed: true, freedBytes: result.freedBytes };
+      }
+      if (kind === "translation") {
+        if (Object.hasOwn(translators, id)) {
+          catalog.ensureInitialized();
+          const info = catalog.findModelById(id);
+          if (!info) throw new Error("Unknown translation model.");
+          if (catalog.activeRequests?.has?.(id))
+            throw new Error("Cancel the model download before deleting it.");
+          const modelPath = path.join(catalog.modelsDir, info.model.fileName);
+          if (!(await catalog.checkModelValid(modelPath)))
+            throw new Error("This translation model is not installed.");
+          await releaseTranslationModel(id, modelPath);
+          await catalog.deleteModel(id);
+          return { kind, id, removed: true, shared: true };
+        }
+        // Imported GGUFs live only in the accessibility folder; match the exact file.
+        if (!(await importedModels()).some((model) => model.id === id))
+          throw new Error("This translation model is not installed.");
+        const modelPath = path.join(ggufDir, id);
+        if (path.dirname(modelPath) !== ggufDir) throw new Error("Invalid model.");
+        await releaseTranslationModel(id, modelPath);
+        const { size } = await fs.stat(modelPath);
+        await fs.rm(modelPath);
+        return { kind, id, removed: true, freedBytes: size };
+      }
+      throw new Error("Invalid model action.");
+    } finally {
+      removing.delete(key);
+    }
+  }
+
   async function modelAction(kind, action, id) {
+    // Deleting frees disk only, so it stays possible under device policy.
+    if (action === "remove") return removeModel(kind, id);
     assertLocalAllowed();
     const window = windowManager.controlPanelWindow;
     if (action === "download" && kind === "recognition") {

@@ -527,7 +527,13 @@ class ModelManager {
       throw new ModelNotFoundError(modelId);
     }
 
+    if (this.activeDownloads.has(modelId)) {
+      throw new ModelError("Cancel the model download before deleting it", "DOWNLOAD_IN_PROGRESS");
+    }
     const modelPath = path.join(this.modelsDir, modelInfo.model.fileName);
+
+    await this.serverManager.stopIfServing?.(modelPath);
+    if (this.currentServerModelId === modelId) this.currentServerModelId = null;
 
     if (await this.checkFileExists(modelPath)) {
       await fsPromises.unlink(modelPath);

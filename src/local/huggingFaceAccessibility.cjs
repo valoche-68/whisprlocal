@@ -107,6 +107,12 @@ const MAX_CARD_BYTES = 64 * 1024;
 const MAX_VOICE_CHECKS = 12;
 const VOICE_CHECK_CONCURRENCY = 3;
 const MAX_VOICE_CHECK_CACHE = 1000;
+// Browsing translation and language models: results per page, Hub pages read and repos
+// listed per call, and listings run at once.
+const BROWSE_PAGE_SIZE = 12;
+const BROWSE_MAX_PAGES = 4;
+const BROWSE_MAX_CHECKS = 18;
+const BROWSE_CONCURRENCY = 6;
 const REVISION = /^[a-f0-9]{40}$/;
 // What a caller may ask for: a commit, "main" or a simple tag/branch. Always resolved to
 // the commit the Hub reports, which every download URL is then pinned to.
@@ -306,6 +312,9 @@ function validVoicePath(filePath) {
 function createHuggingFaceAccessibility({
   userData,
   fetchJson,
+  // Optional: (url, { signal }) -> { data, link } where link is the Link header, so
+  // browsing can follow the Hub's own next-page cursor. Without it, one page is shown.
+  fetchJsonPage,
   downloadFile,
   languageModelsDir,
   checkDiskSpace = async () => ({ ok: true }),
@@ -320,8 +329,21 @@ function createHuggingFaceAccessibility({
   const voicesDir = path.join(userData, "accessibility", "voices");
   const inFlight = new Set();
 
+  const readPage =
+    typeof fetchJsonPage === "function"
+      ? fetchJsonPage
+      : async (url, options) => ({ data: await fetchJson(url, options), link: null });
+
   // Bounded: every Hub request is policy-checked and given up after fetchTimeoutMs.
   async function getJson(url) {
+    return bounded(url, fetchJson);
+  }
+
+  async function getPage(url) {
+    return bounded(url, readPage);
+  }
+
+  async function bounded(url, fetcher) {
     assertAllowed(url);
     const controller = new AbortController();
     let timer;
@@ -334,18 +356,19 @@ function createHuggingFaceAccessibility({
       timer.unref?.();
     });
     try {
-      return await Promise.race([fetchJson(url, { signal: controller.signal }), timeout]);
+      return await Promise.race([fetcher(url, { signal: controller.signal }), timeout]);
     } finally {
       clearTimeout(timer);
     }
   }
 
-  async function fetchTo(url, dest, { size, sha256, signal }) {
+  async function fetchTo(url, dest, { size, sha256, signal, onProgress }) {
     assertAllowed(url);
     await downloadFile(url, dest, {
       timeout: downloadTimeoutMs,
       expectedSize: size || 0,
       ...(signal ? { signal } : {}),
+      ...(onProgress ? { onProgress } : {}),
       ...(sha256 ? { expectedSha256: sha256 } : {}),
     });
     const stat = await fsp.stat(dest);
@@ -395,18 +418,7 @@ function createHuggingFaceAccessibility({
         // Live category results, blank query included, so the list can be explored on open.
         let found = [];
         {
-          const params = new URLSearchParams({
-            sort: SORTS[sortKey],
-            direction: "-1",
-            limit: String(SEARCH_LIMIT),
-          });
-          if (text || kind === "voice") params.set("search", text || "piper");
-          for (const tag of kind === "voice"
-            ? ["text-to-speech", "onnx"]
-            : ["gguf", kind === "language" ? "text-generation" : "translation"])
-            params.append("filter", tag);
-          for (const field of SEARCH_EXPAND) params.append("expand[]", field);
-          const live = getJson(`${HUB_ORIGIN}/api/models?${params}`).then((raw) => {
+          const live = getJson(liveSearchUrl(kind, text, sortKey)).then((raw) => {
             if (!Array.isArray(raw))
               throw coded("INVALID_RESPONSE", "Unexpected answer from Hugging Face");
             return raw.slice(0, SEARCH_LIMIT).map((item) => summarize(kind, item));
@@ -433,6 +445,107 @@ function createHuggingFaceAccessibility({
         (bucket !== "any" || sortKey === "largest" || sortKey === "smallest")
           ? { exhaustive: false }
           : {}),
+      };
+    } catch (error) {
+      return failure(error);
+    }
+  }
+
+  function liveSearchUrl(kind, text, sortKey) {
+    const params = new URLSearchParams({
+      sort: SORTS[sortKey],
+      direction: "-1",
+      limit: String(SEARCH_LIMIT),
+    });
+    if (text || kind === "voice") params.set("search", text || "piper");
+    for (const tag of kind === "voice"
+      ? ["text-to-speech", "onnx"]
+      : ["gguf", kind === "language" ? "text-generation" : "translation"])
+      params.append("filter", tag);
+    for (const field of SEARCH_EXPAND) params.append("expand[]", field);
+    return `${HUB_ORIGIN}/api/models?${params}`;
+  }
+
+  // ---- browse (compatible only, paged) ----
+
+  const NOT_COMPATIBLE_LISTING = new Set(["REPO_UNAVAILABLE", "INVALID_RESPONSE", "INVALID_REPO"]);
+
+  // Translation and language models a user can install here, page by page in the Hub's own
+  // order for `sort`: trusted publishers, a llama.cpp chat architecture, in the size range,
+  // with at least one verified downloadable GGUF (each repo listed at its pinned commit).
+  // Presets lead only the default trending view, marked `recommended`.
+  //   browse(kind, query, sort, parameters, cursor?) ->
+  //     { success, repos: [{ ...summary, listing }], nextCursor?, exhaustive?, sortedWithinPage? }
+  // The Hub cannot sort by size: "largest"/"smallest" read it by downloads and order each
+  // page by size (`sortedWithinPage: true`).
+  async function browse(kind, query, sort = "trending", parameters = "any", cursor) {
+    try {
+      if (kind !== "translation" && kind !== "language")
+        return { success: false, code: "INVALID_KIND", error: "Invalid kind" };
+      const sortKey = sort ?? "trending";
+      if (!Object.hasOwn(SORTS, sortKey))
+        return { success: false, code: "INVALID_SORT", error: "Invalid sort" };
+      const bucket = parameters ?? "any";
+      if (!Object.hasOwn(PARAMETER_BUCKETS, bucket))
+        return { success: false, code: "INVALID_PARAMETERS", error: "Invalid parameter range" };
+      const text = hub.normalizeQuery(query);
+      const context = { k: kind, q: text, s: sortKey, p: bucket };
+      const start =
+        cursor == null ? { c: null, o: 0 } : hub.cursorPosition(hub.decodeCursor(cursor, context));
+      const inRange = (repo) =>
+        bucket === "any" || (repo.parameters != null && PARAMETER_BUCKETS[bucket](repo.parameters));
+      const eligible = (repo) => Boolean(repo && repo._compatible && repo.trusted && inRange(repo));
+      const presets =
+        sortKey === "trending" && !text ? TRANSLATION_PRESETS : [];
+      const verify = async (candidate) => {
+        let repo = candidate;
+        if (typeof candidate === "string") {
+          try {
+            repo = await repoSummary(kind, candidate);
+          } catch (error) {
+            if ([401, 403, 404].includes(error?.statusCode)) return null;
+            throw error;
+          }
+          if (repo) Object.defineProperty(repo, "_recommended", { value: true });
+        }
+        if (!eligible(repo)) return null;
+        const listing = await list(kind, repo.id);
+        if (!listing.success) {
+          if (NOT_COMPATIBLE_LISTING.has(listing.code)) return null;
+          throw coded(listing.code, listing.error);
+        }
+        const files = listing.files.filter((file) => file.downloadable);
+        if (!files.length) return null;
+        return {
+          ...repo,
+          ...(repo._recommended ? { recommended: true } : {}),
+          listing: { ...listing, files },
+        };
+      };
+      const baseUrl = liveSearchUrl(kind, text, sortKey);
+      const page = await hub.collectHubPage({
+        start,
+        lead: cursor == null ? presets : [],
+        fetchPage: (hubCursor) => hub.readHubPage(getPage, baseUrl, hubCursor),
+        accept: (item) => {
+          const repo = summarize(kind, item);
+          return eligible(repo) && !presets.includes(repo.id) ? repo : null;
+        },
+        verify,
+        pageSize: BROWSE_PAGE_SIZE,
+        maxPages: BROWSE_MAX_PAGES,
+        maxVerifications: BROWSE_MAX_CHECKS,
+        concurrency: BROWSE_CONCURRENCY,
+      });
+      const bySize = sortKey === "largest" || sortKey === "smallest";
+      const lead = page.results.filter((repo) => repo.recommended);
+      const rest = page.results.filter((repo) => !repo.recommended);
+      return {
+        success: true,
+        repos: bySize ? [...sortRepos(lead, sortKey), ...sortRepos(rest, sortKey)] : page.results,
+        ...(page.next ? { nextCursor: hub.encodeCursor({ x: context, ...page.next }) } : {}),
+        ...(page.exhaustive ? {} : { exhaustive: false }),
+        ...(bySize ? { sortedWithinPage: true } : {}),
       };
     } catch (error) {
       return failure(error);
@@ -682,13 +795,16 @@ function createHuggingFaceAccessibility({
     return words.every((word) => voice.terms.some((term) => term.includes(word)));
   }
 
-  // Official Piper voices only, at a pinned commit. Without `path`: the curated voices
-  // and installed ones (blank query), or the voices whose key, locale or language name
-  // match every word of `query`; only voices that are installed or pass verification
-  // (checksums and MODEL_CARD license) are listed, and at most MAX_VOICE_CHECKS of them
-  // are checked per call (`exhaustive: false` when some matches were left unchecked).
+  // Official Piper voices only, at a pinned commit. Without `path`: every official voice
+  // (blank query) or those whose key, locale or language name match every word of
+  // `query`, curated first, then installed, then the rest by key. Only voices that are
+  // installed or pass verification (checksums and MODEL_CARD license) are listed, page by
+  // page: a page checks at most MAX_VOICE_CHECKS voices and answers `nextCursor` while
+  // voices remain (a blank query's first page checks none: curated and installed only).
+  // The cursor keeps the commit, so every page reads the same voices.json.
+  // `exhaustive: false` when a check could not finish (that voice is skipped).
   // With `path`: that one voice, refused files carrying their reason.
-  async function browseVoices({ query, revision, path: filePath } = {}) {
+  async function browseVoices({ query, revision, path: filePath, cursor } = {}) {
     let scratchDir = null;
     const scratch = () => {
       if (!scratchDir) {
@@ -702,7 +818,33 @@ function createHuggingFaceAccessibility({
         return { success: false, code: "INVALID_REVISION", error: "Invalid revision" };
       if (filePath != null && !validVoicePath(filePath))
         return { success: false, code: "INVALID_FILE", error: "Invalid Hugging Face file" };
-      const raw = await repoInfo(PIPER_REPO, revision ?? null);
+      const words = hub
+        .normalizeQuery(query)
+        .toLowerCase()
+        .replace(/-/g, "_")
+        .split(/\s+/)
+        .filter(Boolean);
+      // A cursor continues the same query at the commit its first page pinned.
+      let start = 0;
+      let pinned = null;
+      if (cursor != null) {
+        if (filePath != null) throw hub.cursorError();
+        const payload = hub.decodeCursor(cursor, { k: "voice", q: words.join(" ") });
+        const requested = payload.rr ?? null;
+        if (
+          !REVISION.test(payload.r || "") ||
+          !Number.isInteger(payload.o) ||
+          payload.o < 0 ||
+          payload.o > MAX_VOICES ||
+          (requested !== null && !isRevisionRef(requested)) ||
+          (revision != null && revision !== requested)
+        )
+          throw hub.cursorError();
+        revision = requested;
+        pinned = payload.r;
+        start = payload.o;
+      }
+      const raw = await repoInfo(PIPER_REPO, pinned ?? revision ?? null);
       const voices = await officialVoices(raw.sha);
       const envelope = (files, extra = {}) => ({
         success: true,
@@ -731,16 +873,10 @@ function createHuggingFaceAccessibility({
         return envelope([file]);
       }
 
-      const words = hub
-        .normalizeQuery(query)
-        .toLowerCase()
-        .replace(/-/g, "_")
-        .split(/\s+/)
-        .filter(Boolean);
       const rank = (v) => (v.curated ? 0 : voiceInstalled(v.id) ? 1 : 2);
       const curatedOrder = (v) => CURATED_VOICES.indexOf(v.curated);
       const candidates = voices
-        .filter((v) => (words.length ? voiceMatches(v, words) : v.curated || voiceInstalled(v.id)))
+        .filter((v) => !words.length || voiceMatches(v, words))
         .map((voice) => ({ voice, file: voiceFile(voice, true) }))
         .filter(({ file }) => file.installed || file.downloadable)
         .sort(
@@ -753,13 +889,21 @@ function createHuggingFaceAccessibility({
       const shown = [];
       const toCheck = [];
       let exhaustive = true;
-      for (const entry of candidates) {
+      // A blank first page opens at once: curated and installed voices, no checks.
+      const free = (entry) => preverified(entry.voice) || entry.file.installed;
+      const budget =
+        cursor == null && !words.length && candidates.length && free(candidates[0])
+          ? 0
+          : MAX_VOICE_CHECKS;
+      let next = start;
+      for (; next < candidates.length; next++) {
+        const entry = candidates[next];
         if (preverified(entry.voice)) {
           entry.file.revision = null;
           shown.push(entry);
         } else if (entry.file.installed) shown.push(entry);
-        else if (toCheck.length < MAX_VOICE_CHECKS) toCheck.push(entry);
-        else exhaustive = false;
+        else if (toCheck.length < budget) toCheck.push(entry);
+        else break;
       }
       const verdicts = await settleBounded(toCheck, VOICE_CHECK_CONCURRENCY, (entry) =>
         checkVoice(raw.sha, entry.voice, scratch)
@@ -772,10 +916,19 @@ function createHuggingFaceAccessibility({
       if (toCheck.length && verdicts.every((r) => r.status === "rejected") && !shown.length)
         throw verdicts[0].reason;
       shown.sort((a, b) => candidates.indexOf(a) - candidates.indexOf(b));
-      return envelope(
-        shown.map(({ file }) => file),
-        exhaustive ? {} : { exhaustive: false }
-      );
+      return envelope(shown.map(({ file }) => file), {
+        ...(next < candidates.length
+          ? {
+              nextCursor: hub.encodeCursor({
+                x: { k: "voice", q: words.join(" ") },
+                r: raw.sha,
+                rr: revision ?? null,
+                o: next,
+              }),
+            }
+          : {}),
+        ...(exhaustive ? {} : { exhaustive: false }),
+      });
     } catch (error) {
       return failure(error);
     } finally {
@@ -792,7 +945,7 @@ function createHuggingFaceAccessibility({
     inFlight.add(key);
   }
 
-  async function downloadGguf(kind, repoId, filePath, revision) {
+  async function downloadGguf(kind, repoId, filePath, revision, onProgress) {
     if (!hub.isValidFilePath(filePath)) throw coded("INVALID_FILE", "Invalid Hugging Face file");
     if (!isTrusted(kind, repoId))
       throw coded(
@@ -818,6 +971,7 @@ function createHuggingFaceAccessibility({
           await fetchTo(resolveUrl(raw.id, raw.sha, file.path), temp, {
             size: file.sizeBytes,
             sha256: file._sha256,
+            onProgress,
           });
         });
       } finally {
@@ -833,6 +987,7 @@ function createHuggingFaceAccessibility({
       await fetchTo(resolveUrl(raw.id, raw.sha, file.path), temp, {
         size: file.sizeBytes,
         sha256: file._sha256,
+        onProgress,
       });
       const handle = await fsp.open(temp, "r");
       try {
@@ -894,7 +1049,7 @@ function createHuggingFaceAccessibility({
     return { onnx, config };
   }
 
-  async function downloadVoice(repoId, filePath, revision) {
+  async function downloadVoice(repoId, filePath, revision, onProgress) {
     if (repoId !== PIPER_REPO)
       throw coded(
         "UNTRUSTED_PUBLISHER",
@@ -921,7 +1076,7 @@ function createHuggingFaceAccessibility({
       if (useCurated) {
         // Shipped pins: exact URL, size and SHA-256 for both files.
         await fetchTo(voice.curated.config.url, configDest, voice.curated.config);
-        await fetchTo(voice.curated.onnx.url, onnxDest, voice.curated.onnx);
+        await fetchTo(voice.curated.onnx.url, onnxDest, { ...voice.curated.onnx, onProgress });
       } else {
         const { onnx, config } = await verifyOfficialVoice(
           raw.sha,
@@ -936,6 +1091,7 @@ function createHuggingFaceAccessibility({
         await fetchTo(resolveUrl(PIPER_REPO, raw.sha, voice.onnxPath), onnxDest, {
           size: onnx.lfs.size,
           sha256: onnx.lfs.oid,
+          onProgress,
         });
       }
       try {
@@ -974,7 +1130,7 @@ function createHuggingFaceAccessibility({
     }
   }
 
-  async function download(kind, request) {
+  async function download(kind, request, onProgress) {
     try {
       if (!KINDS.has(kind)) return { success: false, code: "INVALID_KIND", error: "Invalid kind" };
       const repoId = parseRepoReference(request?.repo);
@@ -984,8 +1140,8 @@ function createHuggingFaceAccessibility({
       if (revision !== null && !isRevisionRef(revision))
         return { success: false, code: "INVALID_REVISION", error: "Invalid revision" };
       return kind !== "voice"
-        ? await downloadGguf(kind, repoId, request.path, revision)
-        : await downloadVoice(repoId, request.path, revision);
+        ? await downloadGguf(kind, repoId, request.path, revision, onProgress)
+        : await downloadVoice(repoId, request.path, revision, onProgress);
     } catch (error) {
       const result = failure(error);
       if (error?.reason) result.reason = error.reason;
@@ -993,7 +1149,7 @@ function createHuggingFaceAccessibility({
     }
   }
 
-  return { search, list, browseVoices, download };
+  return { search, browse, list, browseVoices, download };
 }
 
 module.exports = {

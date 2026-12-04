@@ -351,3 +351,30 @@ test("translation catalog reuses the GGUF localProviders registry", (t) => {
     ["qwen3.5-4b-q4_k_m"]
   );
 });
+
+test("removeVoice deletes only that voice and stops a reading that uses it", async (t) => {
+  const { root, bin, models } = setup(t);
+  fakePiper(bin);
+  fakePlayer(bin, { hang: true });
+  const src = path.join(root, "src");
+  fs.mkdirSync(src);
+  await models.importPiperVoice({ onnxPath: voiceFiles(src).onnx });
+  await models.importPiperVoice({ onnxPath: voiceFiles(src, "en_GB-test-medium").onnx });
+
+  const reading = models.speak("Bonjour", { voiceId: "fr_FR-test-medium" });
+  for (let i = 0; i < 50 && !fs.existsSync(path.join(bin, "play.log")); i++)
+    await new Promise((r) => setTimeout(r, 50));
+  const removed = await models.removeVoice("fr_FR-test-medium");
+  assert.equal(removed.ok, true, removed.message);
+  assert.ok(removed.freedBytes > 1024 * 1024);
+  assert.equal((await reading).code, "ABORTED");
+  assert.deepEqual(fs.readdirSync(path.join(root, "voices")), ["en_GB-test-medium"]);
+  assert.deepEqual(
+    (await models.listVoices()).installed.map((v) => v.id),
+    ["en_GB-test-medium"]
+  );
+
+  assert.equal((await models.removeVoice("fr_FR-test-medium")).code, "UNKNOWN_VOICE");
+  assert.equal((await models.removeVoice("../voices")).code, "UNKNOWN_VOICE");
+  assert.deepEqual(fs.readdirSync(path.join(root, "voices")), ["en_GB-test-medium"]);
+});

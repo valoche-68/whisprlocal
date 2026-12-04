@@ -731,3 +731,196 @@ test("requires an absolute userData and both network functions", () => {
   );
   assert.throws(() => createHuggingFaceAccessibility({ userData: "/tmp/x", fetchJson() {} }));
 });
+
+// ---- browse: compatible only, paged with the Hub's Link cursor ----
+
+// Serves `pages` of /api/models like the Hub: each answer carries a Link to the next page
+// with the same parameters (written `expand`, as the Hub does) and an opaque cursor.
+function pagedHub(hubFake, pages, { link } = {}) {
+  const listings = [];
+  const fetchJsonPage = async (url, options) => {
+    const request = new URL(url);
+    if (request.pathname !== "/api/models")
+      return { data: await hubFake.fetchJson(url, options), link: null };
+    listings.push(request);
+    const cursor = request.searchParams.get("cursor");
+    const index = cursor ? Number(Buffer.from(cursor, "base64").toString().slice(4)) : 0;
+    const next = new URL(`${request.origin}${request.pathname}`);
+    for (const [key, value] of request.searchParams)
+      if (key !== "cursor") next.searchParams.append(key.replace(/\[\]$/, ""), value);
+    next.searchParams.set("cursor", Buffer.from(`page${index + 1}`).toString("base64"));
+    const header =
+      index + 1 < pages.length ? (link ? link(next) : `<${next}>; rel="next"`) : null;
+    return { data: structuredClone(pages[index]), link: header };
+  };
+  return { fetchJsonPage, listings };
+}
+
+test("translation browse pages compatible, verified repos in the Hub's order", async (t) => {
+  const hubFake = fakeHub();
+  const ids = Array.from({ length: 20 }, (_, i) => `Qwen/Mt-${String(i).padStart(2, "0")}-GGUF`);
+  for (const [i, id] of ids.entries())
+    translationRepo(hubFake, id, { license: i === 4 || i === 15 ? "cc-by-nc-4.0" : "apache-2.0" });
+  const noise = [
+    summary("someone/Mt-untrusted-GGUF", { params: 4e9 }),
+    summary("Qwen/Mt-encoder-GGUF", { params: 4e9, arch: "bert" }),
+    { ...summary("Qwen/Mt-gated-GGUF", { params: 4e9 }), gated: "auto" },
+  ];
+  const raw = ids.map((id) => summary(id, { params: 4e9 }));
+  const pages = [
+    [...raw.slice(0, 7), noise[0]],
+    [noise[1], ...raw.slice(7, 14)],
+    [...raw.slice(14), noise[2]],
+  ];
+  const paged = pagedHub(hubFake, pages);
+  const { api } = make(t, hubFake, { fetchJsonPage: paged.fetchJsonPage });
+
+  const first = await api.browse("translation", "mt", "likes", "any");
+  assert.equal(first.success, true, first.error);
+  assert.equal(first.repos.length, 12);
+  assert.equal(typeof first.nextCursor, "string");
+  assert.ok(!("exhaustive" in first));
+  assert.equal(paged.listings[0].searchParams.get("sort"), "likes");
+  assert.equal(paged.listings[0].searchParams.get("search"), "mt");
+  assert.deepEqual(paged.listings[0].searchParams.getAll("filter"), ["gguf", "translation"]);
+  assert.ok(first.repos.every((r) => r.listing.files.every((f) => f.downloadable)));
+  assert.ok(first.repos.every((r) => r.listing.revision === REV));
+
+  const second = await api.browse("translation", "mt", "likes", "any", first.nextCursor);
+  assert.equal(second.success, true, second.error);
+  assert.equal(second.nextCursor, undefined);
+  assert.deepEqual(
+    [...first.repos, ...second.repos].map((r) => r.id),
+    ids.filter((_, i) => i !== 4 && i !== 15),
+    "Hub order kept, refused licenses and incompatible repos left out, nothing repeated"
+  );
+  // Never a listing of a repo that cannot be installed here.
+  const listed = hubFake.requested.filter((u) => u.includes("?blobs=true"));
+  assert.ok(listed.every((u) => u.includes("/Qwen/Mt-") && !/untrusted|encoder|gated/.test(u)));
+  // Each page was read with a cursor the Hub handed out, on the URL built here.
+  assert.ok(paged.listings.slice(1).every((u) => u.searchParams.get("cursor")));
+  assert.ok(paged.listings.every((u) => u.origin === "https://huggingface.co"));
+});
+
+test("translation browse cursors belong to their exact search", async (t) => {
+  const hubFake = fakeHub();
+  const ids = Array.from({ length: 14 }, (_, i) => `Qwen/Mt-${i}-GGUF`);
+  for (const id of ids) translationRepo(hubFake, id);
+  const paged = pagedHub(hubFake, [ids.slice(0, 7), ids.slice(7)].map((p) =>
+    p.map((id) => summary(id, { params: 4e9 }))
+  ));
+  const { api } = make(t, hubFake, { fetchJsonPage: paged.fetchJsonPage });
+  const first = await api.browse("translation", "mt", "likes", "any");
+  assert.equal(typeof first.nextCursor, "string");
+  const [body, mac] = first.nextCursor.split(".");
+  const forged = Buffer.from(
+    JSON.stringify({ ...JSON.parse(Buffer.from(body, "base64url")), c: "ZXZpbA==" })
+  ).toString("base64url");
+  for (const args of [
+    ["language", "mt", "likes", "any", first.nextCursor],
+    ["translation", "mtx", "likes", "any", first.nextCursor],
+    ["translation", "mt", "created", "any", first.nextCursor],
+    ["translation", "mt", "likes", "small", first.nextCursor],
+    ["translation", "mt", "likes", "any", `${forged}.${mac}`],
+    ["translation", "mt", "likes", "any", "https://evil.example/api/models"],
+    ["translation", "mt", "likes", "any", 42],
+  ])
+    assert.equal((await api.browse(...args)).code, "INVALID_CURSOR", String(args));
+  assert.equal((await api.browse("voice", "x")).code, "INVALID_KIND");
+  assert.equal((await api.browse("translation", "x", "best")).code, "INVALID_SORT");
+  assert.equal((await api.browse("translation", "x", "likes", "huge")).code, "INVALID_PARAMETERS");
+});
+
+test("a next link to anything but the same Hub listing ends browsing, flagged", async (t) => {
+  for (const link of [
+    (next) => `<${next.toString().replace("huggingface.co", "evil.example")}>; rel="next"`,
+    (next) => `<${next.toString().replace("/api/models", "/api/datasets")}>; rel="next"`,
+    (next) => `<${next.toString().replace("search=mt", "search=other")}>; rel="next"`,
+    (next) => `<${next}&cursor=again>; rel="next"`,
+    (next) => `<${next.toString().replace(/cursor=[^&]+/, "cursor=%3Cscript%3E")}>; rel="next"`,
+  ]) {
+    const hubFake = fakeHub();
+    const ids = Array.from({ length: 4 }, (_, i) => `Qwen/Mt-${i}-GGUF`);
+    for (const id of ids) translationRepo(hubFake, id);
+    const paged = pagedHub(
+      hubFake,
+      [ids.slice(0, 2), ids.slice(2)].map((p) => p.map((id) => summary(id, { params: 4e9 }))),
+      { link }
+    );
+    const { api } = make(t, hubFake, { fetchJsonPage: paged.fetchJsonPage });
+    const res = await api.browse("translation", "mt", "likes", "any");
+    assert.equal(res.success, true);
+    assert.deepEqual(res.repos.map((r) => r.id), ids.slice(0, 2));
+    assert.equal(res.nextCursor, undefined);
+    assert.equal(res.exhaustive, false);
+    assert.equal(paged.listings.length, 1, "the refused link is never followed");
+  }
+});
+
+test("blank translation browse leads with presets once, then the Hub's stream", async (t) => {
+  const hubFake = fakeHub();
+  for (const id of TRANSLATION_PRESETS) {
+    hubFake.json.set(summaryUrl(id), summary(id, { params: 4e9 }));
+    translationRepo(hubFake, id);
+  }
+  const live = Array.from({ length: 8 }, (_, i) => `LiquidAI/Live-${i}-GGUF`);
+  for (const id of live) translationRepo(hubFake, id);
+  const raw = (id) => summary(id, { params: 4e9 });
+  const paged = pagedHub(hubFake, [
+    [raw(TRANSLATION_PRESETS[0]), ...live.slice(0, 7).map(raw)],
+    [raw(TRANSLATION_PRESETS[1]), raw(live[7])],
+  ]);
+  const { api } = make(t, hubFake, { fetchJsonPage: paged.fetchJsonPage });
+  const first = await api.browse("translation", "", "trending", "any");
+  assert.deepEqual(
+    first.repos.map((r) => [r.id, Boolean(r.recommended)]),
+    [...TRANSLATION_PRESETS.map((id) => [id, true]), ...live.slice(0, 6).map((id) => [id, false])]
+  );
+  assert.equal(paged.listings[0].searchParams.get("sort"), "trendingScore");
+  assert.ok(!paged.listings[0].searchParams.has("search"));
+  assert.equal(typeof first.nextCursor, "string");
+  const second = await api.browse("translation", "", "trending", "any", first.nextCursor);
+  assert.deepEqual(second.repos.map((r) => r.id), live.slice(6));
+  assert.ok(second.repos.every((r) => !r.recommended));
+  assert.equal(second.nextCursor, undefined);
+});
+
+test("browse filters the size range exactly and says size sorts are per page", async (t) => {
+  const hubFake = fakeHub();
+  const sizes = { "Qwen/A-GGUF": 1e9, "Qwen/B-GGUF": 5e9, "Qwen/C-GGUF": 2e9, "Qwen/D-GGUF": null };
+  for (const id of Object.keys(sizes)) translationRepo(hubFake, id);
+  const paged = pagedHub(hubFake, [
+    Object.entries(sizes).map(([id, params]) => summary(id, { params })),
+  ]);
+  const { api } = make(t, hubFake, { fetchJsonPage: paged.fetchJsonPage });
+  const small = await api.browse("translation", "x", "largest", "small");
+  assert.deepEqual(small.repos.map((r) => r.id), ["Qwen/C-GGUF", "Qwen/A-GGUF"]);
+  assert.equal(small.sortedWithinPage, true);
+  assert.ok(!("exhaustive" in small));
+  assert.equal(paged.listings[0].searchParams.get("sort"), "downloads");
+  const trending = await api.browse("translation", "x", "trending", "any");
+  assert.deepEqual(trending.repos.map((r) => r.id), ["Qwen/A-GGUF", "Qwen/B-GGUF", "Qwen/C-GGUF"]);
+  assert.ok(!("sortedWithinPage" in trending));
+});
+
+test("browse skips repos whose listing fails and reports a Hub that fails entirely", async (t) => {
+  const hubFake = fakeHub();
+  translationRepo(hubFake, "Qwen/Ok-GGUF");
+  const raw = [summary("Qwen/Ok-GGUF", { params: 4e9 }), summary("Qwen/Down-GGUF", { params: 4e9 })];
+  const fetchJson = async (url, options) => {
+    if (url.includes("Down-GGUF")) throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+    return hubFake.fetchJson(url, options);
+  };
+  const paged = pagedHub({ ...hubFake, fetchJson }, [raw]);
+  const { api } = make(t, hubFake, { fetchJson, fetchJsonPage: paged.fetchJsonPage });
+  const res = await api.browse("translation", "x", "likes");
+  assert.deepEqual(res.repos.map((r) => r.id), ["Qwen/Ok-GGUF"]);
+  assert.equal(res.exhaustive, false);
+
+  const down = pagedHub({ ...hubFake, fetchJson }, [[raw[1]]]);
+  const failing = make(t, hubFake, { fetchJson, fetchJsonPage: down.fetchJsonPage }).api;
+  const failed = await failing.browse("translation", "x", "likes");
+  assert.equal(failed.success, false);
+  assert.equal(failed.code, "ECONNRESET");
+  assert.ok(!("repos" in failed), "a Hub that fails entirely is not an empty result");
+});

@@ -559,3 +559,26 @@ test("Hub download refuses untrusted publishers, mismatched headers and busy slo
   });
   assert.equal(busy.code, "DOWNLOAD_IN_PROGRESS");
 });
+
+test("Hub progress belongs to the main process until a download completes", async (t) => {
+  const { handlers } = setup(t);
+  const events = [];
+  handlers.windowManager.sendToControlPanel = (channel, state) => events.push([channel, state]);
+  const request = { repo: "ggerganov/whisper.cpp", path: "ggml-base.bin" };
+  let release;
+  handlers._downloadHuggingFaceWhisperFile = async (_event, file, progress) => {
+    assert.equal(file, request);
+    progress(15, 50);
+    await new Promise((resolve) => { release = resolve; });
+    progress(50, 50);
+    return { success: true, model: "base" };
+  };
+  const pending = handlers._trackHubDownload(trustedEvent, "whisper", request);
+  assert.equal(handlers._hubDownloadJobs.get("whisper").percentage, 30);
+  assert.equal((await handlers._trackHubDownload(trustedEvent, "whisper", request)).code, "DOWNLOAD_IN_PROGRESS");
+  release();
+  assert.equal((await pending).model, "base");
+  assert.deepEqual(events.map(([, state]) => state.job?.percentage ?? null), [null, 30, 100, null]);
+  assert.equal(events.at(-1)[1].finished.result.model, "base");
+  assert.equal(handlers._hubDownloadJobs.size, 0);
+});

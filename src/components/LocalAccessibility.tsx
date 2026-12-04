@@ -183,7 +183,7 @@ export default function LocalAccessibility({
       .catch((reason) => {
         if (active) setError(reason.message);
       });
-    if (settingsOnly) {
+    const refreshModels = () =>
       request<ModelLists>("models")
         .then((data) => {
           if (active) setModels(data);
@@ -191,9 +191,13 @@ export default function LocalAccessibility({
         .catch((reason) => {
           if (active) setError(reason.message);
         });
+    if (settingsOnly) {
+      void refreshModels();
+      window.addEventListener(LOCAL_MODELS_CHANGED_EVENT, refreshModels);
     }
     return () => {
       active = false;
+      window.removeEventListener(LOCAL_MODELS_CHANGED_EVENT, refreshModels);
       remove?.();
     };
   }, [settingsOnly]);
@@ -219,7 +223,7 @@ export default function LocalAccessibility({
 
   function runModel(
     kind: AccessibilityModelKind,
-    action: "download" | "import",
+    action: "download" | "import" | "remove",
     id: string | undefined,
     key: "recognition" | "translator" | "voice"
   ) {
@@ -241,6 +245,11 @@ export default function LocalAccessibility({
       const result = await request<unknown>("model", kind, action, id);
       const lists = await request<ModelLists>("models");
       setModels(lists);
+      if (action === "remove") {
+        // Recognition and stock translation files are shared: let the other pickers re-read.
+        if (kind !== "voice") window.dispatchEvent(new Event(LOCAL_MODELS_CHANGED_EVENT));
+        return;
+      }
       const next = action === "download" ? id : typeof result === "string" ? result : undefined;
       const listKey = kind === "voice" ? "voices" : kind;
       const known = lists?.[listKey]?.find((model) => model?.id === next);
@@ -310,6 +319,7 @@ export default function LocalAccessibility({
             importLabel={t(`accessibility.import_${kind}`)}
             onSelect={(id) => void save(key, id)}
             onDownload={(id) => runModel(kind, "download", id, key)}
+            onRemove={(id) => runModel(kind, "remove", id, key)}
             onImport={() => runModel(kind, "import", undefined, key)}
           />
         </SettingsPanelRow>
@@ -348,7 +358,8 @@ export default function LocalAccessibility({
       )}
       {pending &&
         !["start", "stop", "read"].includes(pending) &&
-        !pending.startsWith("download") && (
+        !pending.startsWith("download") &&
+        !pending.startsWith("remove") && (
           <p role="status" className="text-sm text-muted-foreground">
             {t("accessibility.working")}
           </p>

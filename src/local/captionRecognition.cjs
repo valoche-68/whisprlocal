@@ -528,6 +528,48 @@ function createCaptionRecognition(options = {}) {
     activeEngine = null;
   }
 
+  // Deletes one installed recognition model through the app's normal delete path
+  // (the shared dictation manager, so its installed-model record and, for Whisper,
+  // its own server unload stay consistent). The caption sidecars are unloaded first
+  // so neither keeps the files mapped. Only this model's file or folder is removed.
+  async function remove(modelId) {
+    const entry = resolveModel(modelId);
+    if (!entry) {
+      return {
+        success: false,
+        code: "UNKNOWN_MODEL",
+        error: `Unknown recognition model: ${modelId}`,
+      };
+    }
+    const deleter =
+      entry.engine === "whisper"
+        ? whisperManager || captionWhisper
+        : parakeetManager || captionParakeet;
+    if (deleter.currentDownloadProcess?.model === entry.id) {
+      return {
+        success: false,
+        code: "DOWNLOAD_IN_PROGRESS",
+        error: "Cancel the model download before deleting it",
+      };
+    }
+    if (!isEntryInstalled(entry)) {
+      return { success: false, code: "NOT_INSTALLED", error: "Model not found" };
+    }
+    await stop();
+    const result =
+      entry.engine === "whisper"
+        ? await deleter.deleteWhisperModel(entry.id)
+        : await deleter.deleteParakeetModel(entry.id);
+    if (!result?.success) {
+      return {
+        success: false,
+        code: result?.code || "DELETE_FAILED",
+        error: result?.error || "The model could not be deleted",
+      };
+    }
+    return { success: true, model: entry.id, engine: entry.engine, freedBytes: result.freed_bytes };
+  }
+
   function getWhisperModelsDir() {
     return captionWhisper.getModelsDir();
   }
@@ -557,6 +599,7 @@ function createCaptionRecognition(options = {}) {
     isInstalled,
     canRun,
     download,
+    remove,
     transcribe,
     stop,
     dispose: stop,

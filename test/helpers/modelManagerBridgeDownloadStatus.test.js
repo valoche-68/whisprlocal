@@ -478,3 +478,23 @@ test("cancelDownload keeps the local LLM guard until the request unwinds", async
   assert.equal(modelManager.activeRequests.has(otherModel.id), true);
   assert.equal(modelManager.downloadProgress.has(otherModel.id), true);
 });
+
+test("removing one language model releases the server before unlinking it", async (t) => {
+  electronHome = await fs.mkdtemp(path.join(os.tmpdir(), "whisprlocal-delete-"));
+  const home = electronHome;
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const manager = loadModelManager();
+  manager.ensureInitialized();
+  const modelId = "imported:Speech-Example.gguf";
+  const file = path.join(manager.modelsDir, "imported", "Speech-Example.gguf");
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, Buffer.alloc(1_000_001));
+  manager.currentServerModelId = modelId;
+  manager.serverManager.stopIfServing = async (target) => {
+    assert.equal(target, file);
+    await fs.access(file);
+  };
+  await manager.deleteModel(modelId);
+  await assert.rejects(fs.access(file), { code: "ENOENT" });
+  assert.equal(manager.currentServerModelId, null);
+});

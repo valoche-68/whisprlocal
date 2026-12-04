@@ -625,6 +625,12 @@ async function startApp() {
         trayManager,
         cuda: whisperCudaManager,
         vulkan: whisperVulkanManager,
+        configureModelRemoval: (prepare) => { ipcHandlers.prepareAccessibilityModelRemoval = prepare; },
+        beforeRecognitionRemoval: (id) => {
+          if (ipcHandlers._whisperImportsInFlight?.has(id)) {
+            throw new Error("Wait for the model import to finish before deleting it");
+          }
+        },
         livePolicy: () => ipcHandlers.effectivePolicyManager.getCurrent(),
       });
       sidecarRegistry.register("accessibility", disposeAccessibility);

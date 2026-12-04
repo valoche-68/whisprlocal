@@ -350,3 +350,58 @@ test("extractDetectedLanguage captures reliable languages and ignores unreliable
 
   await recognition.stop();
 });
+
+test("remove unloads the caption sidecars, then deletes one model through the shared manager", async () => {
+  const fakes = createFakeManagers();
+  const deleted = [];
+  const order = [];
+  fakes.whisperManager.deleteWhisperModel = async (id) => {
+    order.push("delete");
+    deleted.push(["whisper", id]);
+    return { success: true, model: id, freed_bytes: 3 };
+  };
+  fakes.parakeetManager.deleteParakeetModel = async (id) => {
+    deleted.push(["parakeet", id]);
+    return { success: true, model: id, freed_bytes: 5 };
+  };
+  const stopWhisper = fakes.captionWhisper.stopServer;
+  fakes.captionWhisper.stopServer = async () => {
+    order.push("unload");
+    return stopWhisper();
+  };
+  const recognition = createCaptionRecognition({
+    ...fakes,
+    getParakeetCapability: () => ({ supported: true }),
+  });
+
+  assert.deepEqual(await recognition.remove("turbo"), {
+    success: true,
+    model: "turbo",
+    engine: "whisper",
+    freedBytes: 3,
+  });
+  assert.deepEqual(order, ["unload", "delete"]);
+  assert.ok(fakes.calls.captionParakeetStop >= 1);
+
+  const parakeet = await recognition.remove("parakeet-tdt-0.6b-v3");
+  assert.equal(parakeet.success, true);
+  assert.equal(parakeet.engine, "parakeet");
+  assert.deepEqual(deleted, [
+    ["whisper", "turbo"],
+    ["parakeet", "parakeet-tdt-0.6b-v3"],
+  ]);
+
+  assert.equal((await recognition.remove("tiny")).code, "NOT_INSTALLED");
+  assert.equal((await recognition.remove("nope")).code, "UNKNOWN_MODEL");
+  fakes.parakeetManager.currentDownloadProcess = { model: "orukeet-v0.1.0" };
+  assert.equal((await recognition.remove("orukeet-v0.1.0")).code, "DOWNLOAD_IN_PROGRESS");
+  fakes.whisperManager.deleteWhisperModel = async () => ({
+    success: false,
+    error: "Wait for the active transcription to finish before deleting this model",
+  });
+  fakes.captionWhisper.isModelDownloaded = () => true;
+  const busy = await recognition.remove("base");
+  assert.equal(busy.success, false);
+  assert.match(busy.error, /active transcription/);
+  assert.equal(deleted.length, 2);
+});

@@ -514,10 +514,12 @@ contextBridge.exposeInMainWorld("electronAPI", {
   searchHuggingFaceWhisper: (query) => ipcRenderer.invoke("hf-whisper-search", query),
   listHuggingFaceWhisperFiles: (repo) => ipcRenderer.invoke("hf-whisper-list-files", repo),
   downloadHuggingFaceWhisperFile: (request) => ipcRenderer.invoke("hf-whisper-download", request),
-  searchHuggingFaceModels: (kind, query, sort, parameters) =>
-    ipcRenderer.invoke("hf-models-search", kind, query, sort, parameters),
+  searchHuggingFaceModels: (kind, query, sort, parameters, cursor) =>
+    ipcRenderer.invoke("hf-models-search", kind, query, sort, parameters, cursor),
   listHuggingFaceModelFiles: (kind, repo, revision, filePath) =>
     ipcRenderer.invoke("hf-models-list", kind, repo, revision, filePath),
+  getHuggingFaceDownload: (kind) => ipcRenderer.invoke("hf-download-active", kind),
+  onHuggingFaceDownloadState: registerListener("hf-download-state"),
   downloadHuggingFaceModelFile: (kind, request) =>
     ipcRenderer.invoke("hf-models-download", kind, request),
   deleteWhisperModel: (modelName) => ipcRenderer.invoke("delete-whisper-model", modelName),

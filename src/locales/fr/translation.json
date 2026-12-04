@@ -7262,8 +7262,12 @@
     "open": "Explorer les modèles",
     "placeholder": "Nom du modèle, dépôt ou lien Hugging Face",
     "loadingResults": "Recherche sur Hugging Face…",
+    "loadingMore": "Chargement…",
     "loadingFiles": "Chargement des fichiers…",
+    "loadMore": "Charger plus",
+    "noResultsOnPage": "Aucun modèle correspondant sur cette page pour l’instant.",
     "downloading": "Téléchargement…",
+    "downloadingFile": "Téléchargement de {{file}}",
     "downloadingPercent": "Téléchargement… {{percentage}} %",
     "resultsLabel": "Dépôts",
     "detailsLabel": "Fichiers du modèle",
@@ -7310,7 +7314,10 @@
         "description": "Explore les modèles de texte GGUF publics à exécuter en local."
       }
     },
+    "sizeSortScope": "Tri par nombre de paramètres dans les résultats déjà chargés.",
     "errors": {
+      "linkFormat": "Choisissez un fichier {{extension}} compatible avec cette catégorie.",
+      "linkNotModel": "Ce lien ne pointe pas vers un modèle Hugging Face.",
       "alreadyInstalled": "Ce modèle est déjà installé.",
       "invalidLink": "Colle un lien public vers un modèle Hugging Face ou recherche-le par son nom.",
       "unsupported": "Choisis un fichier compatible avec cette catégorie."
@@ -7336,6 +7343,14 @@
     }
   },
   "accessibility": {
+    "removing": "Suppression…",
+    "removeModel": {
+      "title": "Supprimer le modèle ?",
+      "description": "Supprimer {{name}} de cet appareil ?",
+      "sharedDescription": "Supprimer {{name}} de cet appareil ? Les autres fonctions qui l’utilisent devront aussi le télécharger de nouveau.",
+      "named": "Supprimer {{model}}",
+      "failed": "Impossible de supprimer le modèle."
+    },
     "spanish": "Espagnol",
     "portuguese": "Portugais",
     "multilingual": "Multilingue",

@@ -7234,8 +7234,12 @@
     "open": "Browse models",
     "placeholder": "Model name, repository or Hugging Face link",
     "loadingResults": "Searching Hugging Face…",
+    "loadingMore": "Loading more…",
     "loadingFiles": "Loading files…",
+    "loadMore": "Load more",
+    "noResultsOnPage": "No matching models on this page yet.",
     "downloading": "Downloading…",
+    "downloadingFile": "Downloading {{file}}",
     "downloadingPercent": "Downloading… {{percentage}}%",
     "resultsLabel": "Repositories",
     "detailsLabel": "Model files",
@@ -7282,7 +7286,10 @@
         "description": "Explore public GGUF text models to run locally."
       }
     },
+    "sizeSortScope": "Sorted by parameter count within the results already loaded.",
     "errors": {
+      "linkFormat": "Choose a compatible {{extension}} file for this category.",
+      "linkNotModel": "This link does not point to a Hugging Face model.",
       "alreadyInstalled": "This model is already installed.",
       "invalidLink": "Paste a public Hugging Face model link or search by name.",
       "unsupported": "Choose a file compatible with this category."
@@ -7308,6 +7315,14 @@
     }
   },
   "accessibility": {
+    "removing": "Removing…",
+    "removeModel": {
+      "title": "Remove model?",
+      "description": "Remove {{name}} from this device?",
+      "sharedDescription": "Remove {{name}} from this device? Other features using it will also need to download it again.",
+      "named": "Remove {{model}}",
+      "failed": "The model could not be removed."
+    },
     "spanish": "Spanish",
     "portuguese": "Portuguese",
     "multilingual": "Multilingual",

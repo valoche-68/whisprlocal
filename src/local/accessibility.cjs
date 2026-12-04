@@ -644,6 +644,7 @@ async function installAccessibility({
             language: voice.language,
             locale: voice.locale,
             sizeBytes: voice.size,
+            sampleRate: voice.sampleRate,
             sourceUrl: voice.sourceUrl,
             installed: true,
           })),

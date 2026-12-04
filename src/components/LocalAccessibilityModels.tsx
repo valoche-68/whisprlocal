@@ -19,6 +19,7 @@ export type AccessibilityModel = {
   license?: string;
   sourceUrl?: string;
   sizeBytes?: number;
+  sampleRate?: number;
   size?: string;
   description?: string;
   language?: string;
@@ -99,7 +100,7 @@ export function AccessibilityModelPicker({
   onRemove?: (id: string) => void;
   onImport: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { confirmDialog, showConfirmDialog, hideConfirmDialog } = useDialogs();
   const busy = !!pending;
   const downloading = pending === `download-${kind}`;
@@ -252,11 +253,18 @@ export function AccessibilityModelPicker({
               kind === "recognition" && model.language && model.language !== "multi"
                 ? languageName(t, model.language)
                 : "";
+            const sampleRate =
+              kind === "voice" && typeof model.sampleRate === "number" && model.sampleRate > 0
+                ? t("accessibility.voiceSampleRate", {
+                    rate: new Intl.NumberFormat(i18n?.language).format(model.sampleRate / 1000),
+                    defaultValue: "{{rate}} kHz",
+                  })
+                : "";
             const card: ModelCardOption = {
               value: model.id,
               label: model.label || baseName(model.id),
               description:
-                [size, language].filter(Boolean).join(" · ") ||
+                [size, language, sampleRate].filter(Boolean).join(" · ") ||
                 (typeof model.description === "string" ? model.description : undefined),
               recommended: model.recommended,
               isDownloaded: model.installed,

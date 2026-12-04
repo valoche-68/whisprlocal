@@ -7344,6 +7344,7 @@
     }
   },
   "accessibility": {
+    "voiceSampleRate": "{{rate}} kHz",
     "removing": "Suppression…",
     "removeModel": {
       "title": "Supprimer le modèle ?",

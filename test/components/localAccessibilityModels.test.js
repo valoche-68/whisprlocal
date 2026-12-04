@@ -665,6 +665,7 @@ test("LocalAccessibility (speech): handles curated voices, removed imported tran
         label: "Siwis (français)",
         language: "fr",
         sizeBytes: 63_200_000,
+        sampleRate: 22050,
         installed: false,
       },
       {
@@ -740,7 +741,9 @@ test("LocalAccessibility (speech): handles curated voices, removed imported tran
   // Imported translator is installed -> Active; curated voice is absent -> Download without Active + notice.
   assert.equal(activeBadges(rowText(translationPanel, "custom-translator.gguf").row).length, 1);
   assert.equal(activeBadges(voicePanel).length, 0);
-  assert.equal(downloadButtons(rowText(voicePanel, "fr_FR-siwis-medium").row).length, 1);
+  const siwisCard = rowText(voicePanel, "fr_FR-siwis-medium").row;
+  assert.equal(downloadButtons(siwisCard).length, 1);
+  assert.match(text(siwisCard), /22[.,]05 kHz/);
   assert.ok(
     text(view.$('[data-testid="accessibility-missing-voice"]')).includes("Siwis (français)")
   );

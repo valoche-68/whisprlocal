@@ -7316,6 +7316,7 @@
     }
   },
   "accessibility": {
+    "voiceSampleRate": "{{rate}} kHz",
     "removing": "Removing…",
     "removeModel": {
       "title": "Remove model?",

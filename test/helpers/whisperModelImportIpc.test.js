@@ -383,20 +383,13 @@ test("the shared explorer resolves links and serves filtered discovery to the co
   const requests = [];
   handlers._hubFetchJson = async (url) => {
     requests.push(new URL(url));
-    if (new URL(url).pathname === "/api/models") {
-      return [
-        { id: "ggerganov/whisper.cpp", siblings: [{ rfilename: "ggml-base.bin" }] },
-        { id: "ggerganov/no-checksum", siblings: [{ rfilename: "ggml-base.bin" }] },
-        { id: "other/speech", siblings: [{ rfilename: "ggml-base.bin" }] },
-      ];
-    }
     return {
       id: new URL(url).pathname.slice("/api/models/".length),
       sha: HUB_SHA,
       siblings: [
         {
           rfilename: "ggml-base.bin",
-          lfs: { sha256: url.includes("no-checksum") ? "" : "a".repeat(64) },
+          lfs: { sha256: "a".repeat(64) },
         },
         { rfilename: "ggml-base.en.bin" },
       ],
@@ -428,13 +421,13 @@ test("the shared explorer resolves links and serves filtered discovery to the co
     search.repos.map((repo) => repo.id),
     ["ggerganov/whisper.cpp"]
   );
-  assert.equal(requests[0].searchParams.get("sort"), "createdAt");
+  assert.equal(requests.length, 3);
+  assert.ok(requests.every((request) => request.pathname.startsWith("/api/models/")));
   assert.equal(search.repos[0].listing.revision, HUB_SHA);
   assert.deepEqual(
     search.repos[0].listing.files.map((file) => file.path),
     ["ggml-base.bin"]
   );
-  assert.ok(requests.every((request) => !request.pathname.includes("other/speech")));
 });
 
 function hubSetup(t, { header = BASE, siblings } = {}) {

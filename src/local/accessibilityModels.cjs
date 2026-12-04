@@ -19,6 +19,9 @@ const { Transform } = require("node:stream");
 const HF = "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0";
 const HF_PORTUGUESE =
   "https://huggingface.co/rhasspy/piper-voices/resolve/7d1912925c997866f80a3948d2122926c87a6058";
+// Pinned Piper release for the additional French models.
+const HF_FRENCH =
+  "https://huggingface.co/rhasspy/piper-voices/resolve/9642c3d66c983be64ac78d7c95eaa30aee17f638";
 // Each download is pinned and verified. Dataset and training provenance are in the model cards.
 const CURATED_VOICES = Object.freeze([
   {
@@ -38,6 +41,46 @@ const CURATED_VOICES = Object.freeze([
       url: `${HF}/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx.json`,
       size: 4875,
       sha256: "39479916c2db192b5ac9764daddd0c744d83e023ad890c6976c0633ae4df8959",
+    },
+  },
+  {
+    id: "fr_FR-mls-medium",
+    language: "fr",
+    locale: "fr_FR",
+    name: "MLS (français)",
+    license: "CC-BY-4.0",
+    attribution: "Multilingual LibriSpeech (OpenSLR 94), Piper voice by Rhasspy / OHF-Voice",
+    sampleRate: 22050,
+    onnx: {
+      url: `${HF_FRENCH}/fr/fr_FR/mls/medium/fr_FR-mls-medium.onnx`,
+      size: 76733750,
+      sha256: "0ed223f78466917f2bae05ee90096ce69ab1fdeb251f55590d0e7422d234e162",
+    },
+    config: {
+      url: `${HF_FRENCH}/fr/fr_FR/mls/medium/fr_FR-mls-medium.onnx.json`,
+      size: 7036,
+      sha256: "252b0b0a6e4cc4949e23eccb956f9c779986c32f934f2f7e2191e5fdc2edca61",
+    },
+  },
+  // This UPMC revision requires Piper 1.5 or later.
+  {
+    id: "fr_FR-upmc-medium",
+    language: "fr",
+    locale: "fr_FR",
+    name: "UPMC (français)",
+    license: "CC-BY-SA-4.0",
+    attribution:
+      "MaryTTS UPMC Jessica and Pierre, Hi-Fi TTS reader 92, Piper voice by Rhasspy / OHF-Voice",
+    sampleRate: 22050,
+    onnx: {
+      url: `${HF_FRENCH}/fr/fr_FR/upmc/medium/fr_FR-upmc-medium.onnx`,
+      size: 76753841,
+      sha256: "5fb1f33170653efe62f5d209d7c89743c5402e24e6010cb0b66cd39ec836e315",
+    },
+    config: {
+      url: `${HF_FRENCH}/fr/fr_FR/upmc/medium/fr_FR-upmc-medium.onnx.json`,
+      size: 6307,
+      sha256: "ee6df9a4ee72b042c0f8dc666bf3045c8a0c126c71b7bc5e45d2c61bcbdf8954",
     },
   },
   {

@@ -206,12 +206,11 @@ test("a query lists only voices whose card license and checksum verify", async (
   assert.ok(hubFake.downloads.every((u) => u.endsWith("/MODEL_CARD")));
   assert.equal(hubFake.downloads.length, 3);
   assert.equal(hubFake.requested.filter((u) => u.includes("/tree/")).length, 3);
-  // The curated voice matches by its name and needs no check.
+  // The curated French voices appear first, using their shipped pins.
   const french = await api.browseVoices({ query: "fr_FR" });
-  assert.equal(french.files[0].slot, CURATED_VOICES[0].id);
   assert.deepEqual(
     french.files.map((f) => f.slot),
-    [CURATED_VOICES[0].id, "fr_FR-other-medium"]
+    ["fr_FR-siwis-medium", "fr_FR-mls-medium", "fr_FR-upmc-medium", "fr_FR-other-medium"]
   );
   // The card scratch space is gone.
   assert.ok(!fs.existsSync(voicesDir) || fs.readdirSync(voicesDir).length === 0);

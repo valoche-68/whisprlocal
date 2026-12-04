@@ -126,7 +126,9 @@ test("curated voices are pinned with sizes, hashes and permissive licences", () 
     );
     assert.match(v.onnx.sha256, /^[0-9a-f]{64}$/);
     assert.match(v.config.sha256, /^[0-9a-f]{64}$/);
-    assert.ok(["CC-BY-4.0", "CC0-1.0", "Public domain", "Apache-2.0"].includes(v.license));
+    assert.ok(
+      ["CC-BY-4.0", "CC-BY-SA-4.0", "CC0-1.0", "Public domain", "Apache-2.0"].includes(v.license)
+    );
   }
 });
 

@@ -946,6 +946,9 @@ test("persistent download progress: hydrates on mount, updates closed card & dia
   assert.match($('[data-testid="dl-repo-progress"]').textContent, /42%/);
   assert.equal($('[data-testid="dl-repo-download"]'), null);
 
+  await click($('[data-testid="dl-repos"] button[data-repo="org/other"]'));
+  assert.equal($('[data-testid="dl-download"]').disabled, true);
+
   // Closing the dialog brings the global progress bar back to the closed card.
   await ui.press($('[role="dialog"]'), "Escape");
   await ui.settle();
@@ -977,6 +980,7 @@ test("persistent download progress: hydrates on mount, updates closed card & dia
     $('[data-testid="dl-repo-installed"]'),
     "completion while closed reconciled cached repo row to Installed"
   );
+  assert.equal($('[data-testid="dl-download"]').disabled, false);
   assert.match($('[role="dialog"] [role="status"]').textContent, /one-Q4_K_M\.gguf/);
 
   // Stale getHuggingFaceDownload resolution must not overwrite a newer live state event.

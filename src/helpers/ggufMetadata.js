@@ -65,6 +65,7 @@ const WANTED_SUFFIXES = [
   ".block_count",
   ".context_length",
   ".embedding_length",
+  ".pooling_type",
   ".attention.head_count",
   ".attention.head_count_kv",
   ".attention.key_length",
@@ -201,7 +202,8 @@ async function readValue(cursor, type, capture) {
 }
 
 function isWantedKey(key) {
-  if (key === "general.architecture") return true;
+  if (["general.architecture", "general.type", "split.count", "tokenizer.ggml.model"].includes(key))
+    return true;
   return WANTED_SUFFIXES.some((suffix) => key.endsWith(suffix));
 }
 
@@ -221,7 +223,7 @@ async function readGgufMetadata(source) {
     const version = await cursor.readUint32();
     if (version < MIN_SUPPORTED_VERSION || version > MAX_SUPPORTED_VERSION) return null;
 
-    await cursor.readUint64(); // tensor_count, unused
+    const tensorCount = await cursor.readUint64();
     const kvCount = await cursor.readUint64();
     if (kvCount > MAX_KV_COUNT) return null;
 
@@ -242,6 +244,11 @@ async function readGgufMetadata(source) {
 
     return {
       architecture,
+      tensorCount,
+      modelType: entries.get("general.type"),
+      splitCount: entries.get("split.count"),
+      tokenizer: entries.get("tokenizer.ggml.model"),
+      poolingType: pick(entries, architecture, ".pooling_type"),
       blockCount: pick(entries, architecture, ".block_count"),
       contextLength: pick(entries, architecture, ".context_length"),
       embeddingLength: pick(entries, architecture, ".embedding_length"),

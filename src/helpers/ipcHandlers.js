@@ -1,9 +1,14 @@
+const { parseSelfHostedSttHeaders, selfHostedSttRequest } = require("./selfHostedSttHeaders.js");
 const {
   registryData: modelRegistryData,
   getRunnableSpeechModel,
   listRunnableLocalModels,
 } = require("../models/registryData.js");
-const { isLocalModelPolicyRefusal } = require("./localModelPolicyGate");
+const { isLocalModelPolicyRefusal, runLocalModelOperation } = require("./localModelPolicyGate");
+const { rememberInstalledModel } = require("./installedModels");
+const { createAccessibilityModels } = require("../local/accessibilityModels.cjs");
+const { detectWhisperSlotFromFile } = require("./whisperGgmlHeader");
+const huggingFaceWhisperHub = require("./huggingFaceWhisperHub");
 const { OrukeetStreaming, MANAGED_STREAM_OPTIONS } = require("./orukeetStreaming");
 const { connectManagedOrukeet } = require("./orukeetCloudSession");
 const {
@@ -29,6 +34,7 @@ const { getModelType, isSherpaLocalProvider } = require("./parakeetModelInfo");
 const { broadcastToWindows } = require("./windowBroadcast");
 const { isFromWindow } = require("./ipcSender");
 const { openExternalUrl } = require("./externalUrlOpener");
+const { PRIVACY_SETTINGS_URL, usesAppControlPicker } = require("./macAppControl");
 const { resolveFailedGpuBackends } = require("./whisper");
 const { WHISPER_GPU_FAILURE_REASON_KEYS } = require("./whisperGpuFailureReason");
 const { BYOK_API_KEYS } = require("../config/secretKeys");
@@ -42,7 +48,10 @@ const { withPolicyRequestHeaders } = require("./policyRequestHeaders");
 const {
   isScreenContextBlocked,
 } = require("./workspacePolicyManager");
-const { createEnterpriseIdentityManager } = require("./enterpriseIdentityManager");
+const {
+  createEnterpriseIdentityManager,
+  CONFIG_REFRESH_MS,
+} = require("./enterpriseIdentityManager");
 const { assertAllowed } = require("../local/networkPolicy.cjs");
 const {
   policyRefusalKey,
@@ -69,7 +78,8 @@ const {
   asProviderError,
   redactProviderBody,
 } = require("./providerHttpErrors");
-const { isSettingsTarget } = require("./settingsTargets");
+const { getLlmRequestTimeoutSeconds, llmRequestTimeoutError } = require("./llmRequestTimeout");
+const { isSettingsTarget, isPlansBillingTarget } = require("./settingsTargets");
 const {
   registerConnectorIpc,
   createConnectorPolicyResolver,
@@ -163,6 +173,17 @@ const ACCOUNT_CHANGED_RESULT = {
 // Local engines resolve a failed decode instead of throwing. Retry turns that
 // into a coded error so the toast says what went wrong rather than blaming a
 // missing engine.
+// A page of the Hugging Face explorer: results, the cursor for the next page while there
+// is one, and `exhaustive: false` when entries had to be skipped.
+function hubPage(repos, result) {
+  return {
+    success: true,
+    repos,
+    ...(typeof result?.nextCursor === "string" ? { nextCursor: result.nextCursor } : {}),
+    ...(result?.exhaustive === false ? { exhaustive: false } : {}),
+  };
+}
+
 function localTranscriptionFailure(result) {
   const error = new Error(result.message || result.error || "Local transcription failed");
   if (result.code === "NO_SPEECH_DETECTED" || result.message === "No audio detected") {
@@ -190,6 +211,7 @@ const diarizationHost = (endpoint) => {
   } catch {}
   return null;
 };
+const { createLocalCleanupPrewarm } = require("./localCleanupPrewarm");
 const { resolveLocalServerNeeds, shouldStopLocalServer } = require("./localServerPolicy");
 const autoStart = require("./autoStart");
 const { getRelaunchOptions, getRelaunchWaiter } = require("./autoStartPolicy");
@@ -478,7 +500,9 @@ class IPCHandlers {
     this.clipboardManager = managers.clipboardManager;
     this.whisperManager = managers.whisperManager;
     this.parakeetManager = managers.parakeetManager;
-    this._initLocalModelPolicy(require("./modelManagerBridge").default);
+    const localModelManager = require("./modelManagerBridge").default;
+    this._initLocalModelPolicy(localModelManager);
+    this.dictationCleanupPrewarm = createLocalCleanupPrewarm(localModelManager);
 
     this.diarizationManager = managers.diarizationManager;
     this.windowManager = managers.windowManager;
@@ -513,6 +537,7 @@ class IPCHandlers {
     this._cloudTranscriptionRequests = new AgentStreamRequestRegistry();
     this._enterpriseReasoningRequests = new AgentStreamRequestRegistry();
     this._calendarAuthorizationRequests = new AgentStreamRequestRegistry();
+    this._whisperImportsInFlight = new Set();
     // webContents id -> its release listener, for renderers holding the mic open.
     this._micHoldSenders = new Map();
     this.assemblyAiStreaming = null;
@@ -574,8 +599,8 @@ class IPCHandlers {
     }
   }
 
-  createFolderWithEffects(name, spaceId) {
-    const result = this.databaseManager.createFolder(name, spaceId);
+  createFolderWithEffects(name, spaceId, parentFolderId) {
+    const result = this.databaseManager.createFolder(name, spaceId, parentFolderId);
     if (result?.success && result?.folder) {
       setImmediate(() => {
         broadcastToWindows("folder-created", result.folder);
@@ -845,6 +870,8 @@ class IPCHandlers {
       const scopeChanged = this.databaseManager.activeAccountId !== null;
       this._noteFilesSync?.flushSync();
       this.databaseManager.setActiveAccountId(null);
+      this.databaseManager.ensureAccountDefaultFolders();
+      this._flushAccountRepairMirrors();
       if (scopeChanged) this._noteFilesSync?.accountChanged();
       this._clearDictionaryHotwordHints();
       accountScopeBinding.clear();
@@ -1129,13 +1156,27 @@ class IPCHandlers {
   get noteFiles() {
     this._noteFilesSync ??= createNoteFilesSync({
       getDatabase: () => this.databaseManager,
-      getSpeakerMappings: (noteId) => this._buildSpeakerMappings(noteId),
+      // Mirrors include inactive accounts; their speaker names need the same scope.
+      getSpeakerMappings: (noteId) =>
+        Object.fromEntries(
+          this.databaseManager.db
+            .prepare("SELECT speaker_id, display_name FROM speaker_mappings WHERE note_id = ?")
+            .all(noteId)
+            .map((mapping) => [mapping.speaker_id, mapping.display_name])
+        ),
     });
     return this._noteFilesSync;
   }
 
   _asyncMirrorWrite(note) {
     this.noteFiles.writeNote(note);
+  }
+
+  _flushAccountRepairMirrors() {
+    const { noteFiles } = this;
+    if (!noteFiles.enabled) return;
+    noteFiles.queueAccountRepairNotes();
+    noteFiles.containersChanged();
   }
 
   _captureMirrorDeletionNotes(filter) {
@@ -1176,6 +1217,15 @@ class IPCHandlers {
       if (!note.deleted_at) this._asyncMirrorWrite(note);
     }
     this.noteFiles.containersChanged();
+  }
+
+  // Deleting a folder deletes its subfolders, and their notes, with it.
+  _captureSubfolderDeletionNotes(folderId, snapshots) {
+    if (!this.noteFiles.enabled) return;
+    for (const subfolder of this.databaseManager.getSubfolders(folderId)) {
+      const subfolderSnapshots = this._captureMirrorDeletionNotes({ folder_id: subfolder.id });
+      for (const [noteId, snapshot] of subfolderSnapshots) snapshots.set(noteId, snapshot);
+    }
   }
 
   _buildSpeakerMappings(noteId) {
@@ -1468,18 +1518,22 @@ class IPCHandlers {
 
   _attachWhisperServerListeners(serverManager) {
     // Landing on the Vulkan pack or a bundled GPU build (#2168) keeps the GPU:
-    // no "switched to CPU" pop-up, but every GPU card re-reads to follow the server
-    serverManager.on("cuda-fallback", ({ reason, fallbackBackend }) => {
-      this._recordWhisperGpuFailure("cuda", reason);
-      if (fallbackBackend !== "cpu") {
+    // no "switched to CPU" pop-up, but every GPU card re-reads to follow the server.
+    // WhisperManager keeps a proven backend's failure for the session only, so it
+    // isn't remembered here, and a wake re-warm retries it on its own, so its CPU
+    // fallback there isn't announced either: the cards only re-read. See #2265.
+    const isSilent = (proven) => proven && this.whisperManager.isRewarmingAfterWake();
+    serverManager.on("cuda-fallback", ({ reason, fallbackBackend, proven }) => {
+      if (!proven) this._recordWhisperGpuFailure("cuda", reason);
+      if (fallbackBackend !== "cpu" || isSilent(proven)) {
         broadcastToWindows("whisper-gpu-status-changed");
       } else {
         broadcastToWindows("cuda-fallback-notification", {});
       }
     });
-    serverManager.on("gpu-fallback", ({ reason, fallbackBackend }) => {
-      this._recordWhisperGpuFailure("vulkan", reason);
-      if (fallbackBackend !== "cpu") {
+    serverManager.on("gpu-fallback", ({ reason, fallbackBackend, proven }) => {
+      if (!proven) this._recordWhisperGpuFailure("vulkan", reason);
+      if (fallbackBackend !== "cpu" || isSilent(proven)) {
         broadcastToWindows("whisper-gpu-status-changed");
       } else {
         broadcastToWindows("gpu-fallback-notification", {});
@@ -1495,6 +1549,11 @@ class IPCHandlers {
     });
     // The GPU card and banner stop offering a pack (see _whisperBundledGpu)
     serverManager.on("bundled-gpu", () => broadcastToWindows("whisper-gpu-status-changed"));
+    // A wake re-warm retried a GPU that failed this session: only main knows
+    // whether a saved failure still holds, so the cards re-read
+    this.whisperManager.on("gpu-status-changed", () =>
+      broadcastToWindows("whisper-gpu-status-changed")
+    );
   }
 
   // A bundled whisper-server built for the GPU runs on it with no pack (#2168),
@@ -1523,6 +1582,8 @@ class IPCHandlers {
   }
 
   _clearWhisperGpuFailure(backend) {
+    this.whisperManager.forgetSessionGpuFailures(backend);
+    this.whisperManager.serverManager.forgetGpuProofs(backend);
     const failed = this._whisperGpuFailedBackends().filter((b) => b !== backend);
     const reasonKey = WHISPER_GPU_FAILURE_REASON_KEYS[backend];
     if (failed.length > 0) {
@@ -1541,9 +1602,14 @@ class IPCHandlers {
     return null;
   }
 
+  // Includes a proven backend's failure kept for the session only (#2265),
+  // whose reason is newer than a saved one
   _whisperGpuFailureStatus(backend) {
-    const gpuFailed = this._whisperGpuFailedBackends().includes(backend);
-    const reason = gpuFailed ? process.env[WHISPER_GPU_FAILURE_REASON_KEYS[backend]] : null;
+    const gpuFailed = this.whisperManager.getFailedGpuBackends().includes(backend);
+    const reason = gpuFailed
+      ? this.whisperManager.getSessionGpuFailureReason(backend) ||
+        process.env[WHISPER_GPU_FAILURE_REASON_KEYS[backend]]
+      : null;
     return { gpuFailed, gpuFailReason: reason || null };
   }
 
@@ -1569,6 +1635,863 @@ class IPCHandlers {
     // mounted (#1736). A fallback is announced where it is recorded.
     broadcastToWindows("whisper-gpu-status-changed");
     return !!modelName;
+  }
+
+  async _isGgufFile(filePath) {
+    if (typeof filePath !== "string" || !filePath) return false;
+    if (filePath.toLowerCase().endsWith(".gguf")) return true;
+    let fh;
+    try {
+      fh = await fs.promises.open(filePath, "r");
+      const head = Buffer.alloc(4);
+      const { bytesRead } = await fh.read(head, 0, 4, 0);
+      return bytesRead === 4 && head.toString("ascii") === "GGUF";
+    } catch {
+      return false;
+    } finally {
+      await fh?.close().catch(() => {});
+    }
+  }
+
+  async _importWhisperModel(event, requestedSize) {
+    if (!isFromWindow(event, this.windowManager?.controlPanelWindow)) {
+      return {
+        success: false,
+        code: "UNAUTHORIZED_WINDOW",
+        error: "This window cannot import Whisper models.",
+      };
+    }
+
+    const whisperModels = modelRegistryData?.whisperModels || {};
+    const supportedSizes = Object.keys(whisperModels);
+    let size;
+    if (requestedSize !== undefined && requestedSize !== null && requestedSize !== "") {
+      if (typeof requestedSize !== "string") {
+        return {
+          success: false,
+          code: "UNKNOWN_WHISPER_SIZE",
+          error: "Unsupported Whisper model size",
+          supportedSizes,
+        };
+      }
+      const trimmed = requestedSize.trim();
+      if (!Object.hasOwn(whisperModels, trimmed)) {
+        return {
+          success: false,
+          code: "UNKNOWN_WHISPER_SIZE",
+          error: "Unsupported Whisper model size",
+          supportedSizes,
+        };
+      }
+      size = trimmed;
+    }
+
+    const whisperModelsDir = this.whisperManager?.getModelsDir?.();
+    if (!whisperModelsDir || !path.isAbsolute(whisperModelsDir)) {
+      return {
+        success: false,
+        code: "NOT_CONFIGURED",
+        error: "The Whisper model folder is not configured",
+      };
+    }
+
+    this._whisperImportsInFlight ??= new Set();
+
+    const checkBusyOrInstalled = (targetSize) => {
+      if (
+        this.localModelDownloadStatus?.has?.("whisper", targetSize) ||
+        this.whisperManager?.currentDownloadProcess?.model === targetSize
+      ) {
+        return {
+          success: false,
+          code: "DOWNLOAD_IN_PROGRESS",
+          error: "A download for this Whisper model is already in progress",
+        };
+      }
+      if (this._whisperImportsInFlight.has(targetSize)) {
+        return {
+          success: false,
+          code: "IMPORT_IN_PROGRESS",
+          error: "An import for this Whisper model is already in progress",
+        };
+      }
+      const entry = whisperModels[targetSize];
+      if (entry?.fileName && fs.existsSync(path.join(whisperModelsDir, entry.fileName))) {
+        return {
+          success: false,
+          code: "ALREADY_INSTALLED",
+          error: `${entry.fileName} is already installed`,
+        };
+      }
+      return null;
+    };
+
+    if (size) {
+      const preflight = checkBusyOrInstalled(size);
+      if (preflight) return preflight;
+      try {
+        await runLocalModelOperation(this.whisperManager, "transcription", size, async () => {});
+      } catch (error) {
+        return {
+          success: false,
+          code: error.code || "IMPORT_FAILED",
+          error: error.message,
+        };
+      }
+    }
+
+    const { dialog } = require("electron");
+    const parentWindow =
+      (event?.sender && BrowserWindow?.fromWebContents?.(event.sender)) ||
+      this.windowManager?.controlPanelWindow ||
+      null;
+    const dialogOptions = {
+      properties: ["openFile"],
+      filters: [{ name: "Whisper GGML (.bin)", extensions: ["bin"] }],
+    };
+    const picked = parentWindow
+      ? await dialog.showOpenDialog(parentWindow, dialogOptions)
+      : await dialog.showOpenDialog(dialogOptions);
+    if (picked?.canceled || !picked?.filePaths?.length) {
+      return { success: false, canceled: true };
+    }
+
+    const filePath = picked.filePaths[0];
+    // No size chosen: the file's own GGML hyperparameters name its slot, whatever the file
+    // is called. Only a header without them (not a real model) falls back to the file name.
+    let targetSize = size;
+    if (!targetSize) {
+      const detected = await detectWhisperSlotFromFile(filePath, whisperModels);
+      if (detected.status === "match") {
+        targetSize = detected.size;
+      } else if (detected.status === "unsupported") {
+        return {
+          success: false,
+          code: "UNSUPPORTED_WHISPER_VARIANT",
+          reason: detected.reason,
+          error: "This Whisper model is not one of the supported local Whisper models",
+          supportedSizes,
+        };
+      } else {
+        targetSize = Object.entries(whisperModels).find(
+          ([, model]) => model?.fileName?.toLowerCase() === path.basename(filePath).toLowerCase()
+        )?.[0];
+      }
+    } else {
+      // A size chosen by a caller (legacy API) must agree with the file's own header.
+      const detected = await detectWhisperSlotFromFile(filePath, whisperModels);
+      if (detected.status === "match" && detected.size !== size) {
+        return {
+          success: false,
+          code: "SIZE_MISMATCH",
+          error: "This file is a different Whisper model than the one requested",
+          detectedSize: detected.size,
+        };
+      }
+    }
+
+    const voicesDir =
+      typeof app?.getPath === "function"
+        ? path.join(app.getPath("userData"), "accessibility", "voices")
+        : path.join(whisperModelsDir, ".voices");
+    const accessibilityModels = createAccessibilityModels({
+      voicesDir,
+      whisperModelsDir,
+      registryData: modelRegistryData,
+    });
+
+    if (!targetSize) {
+      const failed = await accessibilityModels.importWhisperModel({
+        filePath,
+        size: undefined,
+        replace: false,
+      });
+      if (await this._isGgufFile(filePath)) {
+        return {
+          success: false,
+          code: "GGUF_UNSUPPORTED",
+          error:
+            "GGUF models are not supported by Whisper. Choose a whisper.cpp GGML (.bin) model.",
+          supportedSizes,
+        };
+      }
+      return {
+        success: false,
+        code: failed.code || "UNKNOWN_WHISPER_SIZE",
+        error: failed.message,
+        supportedSizes: failed.supportedSizes || supportedSizes,
+      };
+    }
+
+    const busyOrInstalled = checkBusyOrInstalled(targetSize);
+    if (busyOrInstalled) return busyOrInstalled;
+
+    this._whisperImportsInFlight.add(targetSize);
+    try {
+      const result = await runLocalModelOperation(
+        this.whisperManager,
+        "transcription",
+        targetSize,
+        () =>
+          accessibilityModels.importWhisperModel({
+            filePath,
+            size: targetSize,
+            replace: false,
+          })
+      );
+
+      if (!result.ok) {
+        if (result.code === "INVALID_MODEL" && (await this._isGgufFile(filePath))) {
+          return {
+            success: false,
+            code: "GGUF_UNSUPPORTED",
+            error:
+              "GGUF models are not supported by Whisper. Choose a whisper.cpp GGML (.bin) model.",
+          };
+        }
+        return {
+          success: false,
+          code: result.code || "IMPORT_FAILED",
+          error: result.message,
+          supportedSizes: result.supportedSizes,
+        };
+      }
+
+      rememberInstalledModel("whisperModels", "", result.size);
+
+      let sizeBytes;
+      let sizeMb;
+      try {
+        const stats = await fs.promises.stat(result.destination);
+        sizeBytes = stats.size;
+        sizeMb = Math.round(stats.size / (1024 * 1024));
+      } catch {
+        // The file was already renamed into place; size metadata is best-effort.
+      }
+
+      return {
+        success: true,
+        model: result.size,
+        fileName: result.fileName,
+        path: result.destination,
+        size_bytes: sizeBytes,
+        size_mb: sizeMb,
+      };
+    } catch (error) {
+      debugLogger.error("Whisper model import failed", { error: error.message, size: targetSize });
+      return {
+        success: false,
+        code: error.code || "IMPORT_FAILED",
+        error: error.message,
+      };
+    } finally {
+      this._whisperImportsInFlight.delete(targetSize);
+    }
+  }
+
+  async _importLanguageModel(event) {
+    const window = this.windowManager?.controlPanelWindow;
+    if (!isFromWindow(event, window)) {
+      return { success: false, code: "UNAUTHORIZED_WINDOW", error: "Untrusted window" };
+    }
+    const policy = this.effectivePolicyManager.getCurrent();
+    if (!policy?.success || policy.managed) {
+      return { success: false, code: "POLICY_LOCAL_MODE_BLOCKED", error: "Local model imports are unavailable under device policy" };
+    }
+    try {
+      const { dialog } = require("electron");
+      const { canceled, filePaths } = await dialog.showOpenDialog(window, {
+        properties: ["openFile"],
+        filters: [{ name: "GGUF", extensions: ["gguf"] }],
+      });
+      if (canceled || !filePaths.length) return { success: false, canceled: true };
+      const source = filePaths[0];
+      const { ggufFileRefusal, importedName, stageImportedModel } = require("./localGgufModels");
+      const name = path.basename(source);
+      if (!name.toLowerCase().endsWith(".gguf") || ggufFileRefusal(name)) {
+        return { success: false, code: "INVALID_MODEL", error: "Choose a standalone text GGUF model" };
+      }
+      const stat = await fs.promises.stat(source);
+      if (!stat.isFile()) return { success: false, code: "INVALID_MODEL" };
+      const modelsDir = require("./modelManagerBridge").default.getModelsDir();
+      return await stageImportedModel(modelsDir, importedName(name), async (temp) => {
+        const space = await require("./downloadUtils").checkDiskSpace(path.dirname(temp), stat.size);
+        if (!space.ok) throw Object.assign(new Error("Not enough space for this model"), { code: "INSUFFICIENT_DISK_SPACE" });
+        await fs.promises.copyFile(source, temp, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);
+      });
+    } catch (error) {
+      return { success: false, code: error.code || "IMPORT_FAILED", error: error.message };
+    }
+  }
+
+  // ---- Hugging Face discovery for local Whisper (public Hub API, no token) ----
+
+  _hubDeps() {
+    const downloadUtils = require("./downloadUtils");
+    return {
+      fetchJson: this._hubFetchJson || ((url, options) => downloadUtils.fetchJson(url, options)),
+      // A JSON answer with its Link header ({ data, link }), for the Hub's paged listings.
+      fetchJsonPage:
+        this._hubFetchJsonPage ||
+        (this._hubFetchJson
+          ? async (url, options) => ({ data: await this._hubFetchJson(url, options), link: null })
+          : async (url, options = {}) => {
+            const response = await downloadUtils.getAssetDownloadSession().fetch(url, {
+              method: "GET",
+              useSessionCookies: false,
+              ...options,
+              headers: { "User-Agent": "WhisprLocal", Accept: "application/json" },
+            });
+            if (!response.ok) {
+              throw Object.assign(new Error(`HTTP ${response.status}`), {
+                isHttpError: true,
+                statusCode: response.status,
+              });
+            }
+            return { data: await response.json(), link: response.headers.get("link") };
+          }),
+      // First bytes of a file without downloading it: the GGML header names its slot.
+      fetchHead:
+        this._hubFetchHead ||
+        (async (url, bytes) => {
+          const response = await downloadUtils.getAssetDownloadSession().fetch(url, {
+            method: "GET",
+            useSessionCookies: false,
+            signal: AbortSignal.timeout(15_000),
+            headers: { "User-Agent": "WhisprLocal", Range: `bytes=0-${bytes - 1}` },
+          });
+          if (!response.ok) {
+            throw Object.assign(new Error(`HTTP ${response.status}`), {
+              code: "HUB_HTTP_ERROR",
+              statusCode: response.status,
+            });
+          }
+          // A server that ignores Range would send the whole file: stop after the header.
+          const reader = response.body.getReader();
+          const chunks = [];
+          let total = 0;
+          try {
+            while (total < bytes) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              chunks.push(Buffer.from(value));
+              total += value.length;
+            }
+          } finally {
+            await reader.cancel().catch(() => {});
+          }
+          return Buffer.concat(chunks).subarray(0, bytes);
+        }),
+      downloadFile: this._hubDownloadFile || downloadUtils.downloadFile,
+      createDownloadSignal: downloadUtils.createDownloadSignal,
+    };
+  }
+
+  _hubRefusal(error) {
+    if (error?.code === "NETWORK_POLICY")
+      return { success: false, code: "NETWORK_POLICY", error: error.message };
+    if (error?.statusCode === 401 || error?.statusCode === 403 || error?.statusCode === 404)
+      return {
+        success: false,
+        code: "REPO_UNAVAILABLE",
+        error: "This repository is not publicly available",
+      };
+    return {
+      success: false,
+      code: error?.code || "HUB_UNAVAILABLE",
+      error: error?.message || "Hugging Face could not be reached",
+      // Why a pasted link was refused (huggingFaceWhisperHub's LINK_REFUSALS).
+      ...(error?.code === "INVALID_LINK" && typeof error.reason === "string"
+        ? { reason: error.reason }
+        : {}),
+    };
+  }
+
+  _hubInstalledWhisperSizes() {
+    const dir = this.whisperManager?.getModelsDir?.();
+    const models = modelRegistryData?.whisperModels || {};
+    const installed = new Set();
+    if (!dir) return installed;
+    for (const [id, model] of Object.entries(models)) {
+      if (model?.fileName && fs.existsSync(path.join(dir, model.fileName))) installed.add(id);
+    }
+    return installed;
+  }
+
+  async _handleHuggingFaceModels(event, action, kind, ...args) {
+    if (!isFromWindow(event, this.windowManager?.controlPanelWindow)) {
+      return { success: false, code: "UNAUTHORIZED_WINDOW", error: "Untrusted window" };
+    }
+    if (!["whisper", "translation", "language", "voice"].includes(kind)) {
+      return { success: false, code: "INVALID_CATEGORY", error: "Unknown model category" };
+    }
+    if (kind !== "whisper" && action === "download") {
+      const policy = this.effectivePolicyManager.getCurrent();
+      if (!policy?.success || policy.managed) {
+        return { success: false, code: "POLICY_LOCAL_MODE_BLOCKED", error: "Local model downloads are unavailable under device policy" };
+      }
+    }
+
+    try {
+      if (action === "search") {
+        // (kind, query, sort, parameters, cursor?): a cursor is the `nextCursor` an earlier
+        // page of the very same search answered; it never carries a URL.
+        const [input, sort, parameters, cursor] = args;
+        const hub = huggingFaceWhisperHub;
+        if (cursor != null && (typeof cursor !== "string" || cursor.length > 4096)) {
+          throw hub.cursorError();
+        }
+        const parsed = hub.assertLinkFormat(kind, hub.parseHubQuery(input));
+        if (parsed.repo) {
+          if (cursor != null) throw hub.cursorError();
+          return { success: true, ...parsed };
+        }
+        if (kind === "voice") {
+          if (sort != null && !Object.hasOwn(hub.HUB_SORT_FIELDS, sort)) {
+            return { success: false, code: "INVALID_SORT", error: "Invalid sort" };
+          }
+          const listing = await this._getHuggingFaceAccessibility().browseVoices({ query: parsed.query, cursor });
+          if (!listing.success) return listing;
+          const files = listing.files.filter((file) => file.downloadable);
+          const repos = files.length ? [{ id: listing.repo, trusted: true, url: listing.url, listing: { ...listing, files } }] : [];
+          return hubPage(repos, listing);
+        }
+        if (kind !== "whisper") {
+          const result = await this._getHuggingFaceAccessibility().browse(kind, parsed.query, sort, parameters, cursor);
+          if (!result.success) return result;
+          return { ...hubPage(result.repos, result), ...(result.sortedWithinPage ? { sortedWithinPage: true } : {}) };
+        }
+        const result = await this._browseHubWhisper(event, parsed.query, sort, cursor);
+        return hubPage(result.repos, result);
+      }
+      if (action === "list") {
+        const [repo, revision, filePath] = args;
+        if (kind === "whisper") {
+          const listing = await this._listHuggingFaceWhisperFiles(event, repo, revision, filePath);
+          if (!listing.success) return listing;
+          return { ...listing, files: listing.files.filter((file) => file.slot || file.path === filePath) };
+        }
+        const catalog = this._getHuggingFaceAccessibility();
+        if (kind === "voice" && repo === "rhasspy/piper-voices") {
+          return await catalog.browseVoices({ revision, path: filePath });
+        }
+        return await catalog.list(kind, repo, revision);
+      }
+      return await this._trackHubDownload(event, kind, args[0]);
+    } catch (error) {
+      return this._hubRefusal(error);
+    }
+  }
+
+  // One page of whisper.cpp repos a user can install from here, in the Hub's order for
+  // `sort`: trusted publishers whose listing (at its pinned commit) has a GGML file for a
+  // Whisper slot. The default trending view starts with the official repository.
+  async _browseHubWhisper(event, query, sort, cursor) {
+    const hub = huggingFaceWhisperHub;
+    const sortKey = sort ?? "trending";
+    if (!Object.hasOwn(hub.HUB_SORT_FIELDS, sortKey)) {
+      throw Object.assign(new Error("Invalid sort"), { code: "INVALID_SORT" });
+    }
+    if (cursor != null) throw hub.cursorError();
+
+    // Browse the known compatible sources. A raw Hub search can find thousands of
+    // ASR repositories whose files have no supported Whisper slot.
+    const sources = [...hub.DEFAULT_WHISPER_REPOS, ...hub.WHISPER_MIRRORS];
+    const tokens = (value) => value.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    const searchTerms = tokens(query);
+    const listings = await Promise.all(
+      sources.map((id) => this._listHuggingFaceWhisperFiles(event, id))
+    );
+    const repos = [];
+    for (const [index, listing] of listings.entries()) {
+      if (!listing.success) continue;
+      const id = sources[index];
+      const repoTerms = tokens(id);
+      const files = listing.files.filter((file) => {
+        if (!file.downloadable || !file.slot) return false;
+        const terms = new Set([...repoTerms, ...tokens(file.path)]);
+        return searchTerms.every((term) => terms.has(term));
+      });
+      if (files.length) {
+        const { downloads, likes, createdAt, lastModified, trusted, url } = listing;
+        repos.push({
+          id,
+          downloads,
+          likes,
+          createdAt,
+          lastModified,
+          trusted,
+          url,
+          listing: { ...listing, files },
+        });
+      }
+    }
+    if (listings.every((listing) => !listing.success)) {
+      const failure = listings[0];
+      throw Object.assign(new Error(failure.error), { code: failure.code });
+    }
+    const field = hub.HUB_SORT_FIELDS[sortKey];
+    if (sortKey !== "trending") {
+      const sortValue = (repo) =>
+        sortKey === "created" || sortKey === "recent"
+          ? Date.parse(repo[field]) || 0
+          : repo[field] || 0;
+      repos.sort((a, b) => sortValue(b) - sortValue(a));
+    }
+    return { repos, exhaustive: listings.every((listing) => listing.success) };
+  }
+
+  _getHuggingFaceAccessibility() {
+    if (!this._huggingFaceAccessibility) {
+      const { fetchJson, fetchJsonPage, downloadFile } = this._hubDeps();
+      const { createHuggingFaceAccessibility } = require("../local/huggingFaceAccessibility.cjs");
+      this._huggingFaceAccessibility = createHuggingFaceAccessibility({
+        userData: app.getPath("userData"),
+        languageModelsDir: require("./modelManagerBridge").default.getModelsDir(),
+        checkDiskSpace: require("./downloadUtils").checkDiskSpace,
+        fetchJson,
+        fetchJsonPage,
+        downloadFile,
+      });
+    }
+    return this._huggingFaceAccessibility;
+  }
+
+  async _searchHuggingFaceWhisper(event, query) {
+    if (!isFromWindow(event, this.windowManager?.controlPanelWindow)) {
+      return { success: false, code: "UNAUTHORIZED_WINDOW", error: "Untrusted window" };
+    }
+    const hub = huggingFaceWhisperHub;
+    const normalized = hub.normalizeQuery(query);
+    if (!normalized) {
+      return {
+        success: true,
+        repos: hub.DEFAULT_WHISPER_REPOS.map((id) => ({
+          id,
+          downloads: 0,
+          likes: 0,
+          gated: false,
+          trusted: hub.isTrustedPublisher(id),
+          url: hub.repoPageUrl(id),
+        })),
+      };
+    }
+    try {
+      const url = hub.searchUrl(normalized);
+      assertAllowed(url);
+      const raw = await this._hubDeps().fetchJson(url, { signal: AbortSignal.timeout(12_000) });
+      return { success: true, repos: hub.parseSearchResults(raw).filter((repo) => !repo.gated) };
+    } catch (error) {
+      return this._hubRefusal(error);
+    }
+  }
+
+  async _listHuggingFaceWhisperFiles(event, repoId, revision, requestedPath) {
+    if (!isFromWindow(event, this.windowManager?.controlPanelWindow)) {
+      return { success: false, code: "UNAUTHORIZED_WINDOW", error: "Untrusted window" };
+    }
+    const hub = huggingFaceWhisperHub;
+    if (!hub.isValidRepoId(repoId)) {
+      return { success: false, code: "INVALID_REPO", error: "Invalid Hugging Face repository" };
+    }
+    try {
+      const url = hub.repoInfoUrl(repoId, revision);
+      assertAllowed(url);
+      const raw = await this._hubDeps().fetchJson(url, { signal: AbortSignal.timeout(12_000) });
+      const listing = hub.parseRepoFiles(
+        raw,
+        modelRegistryData?.whisperModels || {},
+        this._hubInstalledWhisperSizes()
+      );
+      const requested = listing.files.find((file) => file.path === requestedPath);
+      if (requested?.downloadable && !requested.slot) {
+        try {
+          const { WHISPER_GGML_HEADER_BYTES, parseWhisperGgmlHeader, classifyWhisperGgmlHeader } =
+            require("./whisperGgmlHeader");
+          const url = hub.resolveUrl(listing.repo, listing.revision, requested.path);
+          assertAllowed(url);
+          const head = await this._hubDeps().fetchHead(url, WHISPER_GGML_HEADER_BYTES);
+          const detection = classifyWhisperGgmlHeader(
+            parseWhisperGgmlHeader(head), modelRegistryData.whisperModels
+          );
+          if (detection.status !== "match") {
+            requested.downloadable = false;
+            requested.reason = detection.reason || "variant";
+          } else {
+            requested.slot = detection.size;
+            requested.installed = this._hubInstalledWhisperSizes().has(detection.size);
+          }
+        } catch {
+          requested.downloadable = false;
+          requested.reason = "unverifiable";
+        }
+      }
+      return { success: true, ...listing };
+    } catch (error) {
+      return this._hubRefusal(error);
+    }
+  }
+
+  // Downloads one Hub file into the Whisper slot its GGML header names. Everything the
+  // renderer sends is re-read from the Hub: only the repo and file path come from it.
+  async _trackHubDownload(event, kind, request) {
+    const { repo, path: filePath, revision } = request || {};
+    const hub = huggingFaceWhisperHub;
+    if (!hub.isValidRepoId(repo) || !hub.isValidFilePath(filePath)) {
+      return { success: false, code: "INVALID_FILE", error: "Invalid Hugging Face file" };
+    }
+    const jobs = (this._hubDownloadJobs ??= new Map());
+    if (jobs.has(kind)) {
+      return { success: false, code: "DOWNLOAD_IN_PROGRESS", error: "A download is already in progress" };
+    }
+    const job = { kind, repo, path: filePath, revision, percentage: null };
+    jobs.set(kind, job);
+    const publish = (finished) =>
+      this.windowManager?.sendToControlPanel?.("hf-download-state", {
+        kind,
+        job: jobs.has(kind) ? { ...job } : null,
+        ...(finished ? { finished } : {}),
+      });
+    publish();
+    let result;
+    try {
+      const progress = (received, total) => {
+        if (total <= 0) return;
+        const percentage = Math.min(100, Math.round((received / total) * 100));
+        if (job.percentage !== percentage) {
+          job.percentage = percentage;
+          publish();
+        }
+      };
+      result = kind === "whisper"
+        ? await this._downloadHuggingFaceWhisperFile(event, request, progress)
+        : await this._getHuggingFaceAccessibility().download(kind, request, progress);
+      return result;
+    } catch (error) {
+      result = this._hubRefusal(error);
+      return result;
+    } finally {
+      jobs.delete(kind);
+      publish({ job, result });
+    }
+  }
+
+  async _downloadHuggingFaceWhisperFile(event, request, hubProgress) {
+    if (!isFromWindow(event, this.windowManager?.controlPanelWindow)) {
+      return { success: false, code: "UNAUTHORIZED_WINDOW", error: "Untrusted window" };
+    }
+    const hub = huggingFaceWhisperHub;
+    const repoId = request?.repo;
+    const filePath = request?.path;
+    if (!hub.isValidRepoId(repoId) || !hub.isValidFilePath(filePath)) {
+      return { success: false, code: "INVALID_FILE", error: "Invalid Hugging Face file" };
+    }
+    if (!hub.isWhisperDownloadSource(repoId)) {
+      return {
+        success: false,
+        code: "UNTRUSTED_PUBLISHER",
+        error: "Downloads are limited to trusted Hugging Face publishers",
+      };
+    }
+    const whisperModels = modelRegistryData?.whisperModels || {};
+    const modelsDir = this.whisperManager?.getModelsDir?.();
+    if (!modelsDir || !path.isAbsolute(modelsDir)) {
+      return {
+        success: false,
+        code: "NOT_CONFIGURED",
+        error: "The Whisper model folder is not configured",
+      };
+    }
+    const deps = this._hubDeps();
+    this._whisperImportsInFlight ??= new Set();
+
+    let listing;
+    try {
+      const infoUrl = hub.repoInfoUrl(repoId, request.revision);
+      assertAllowed(infoUrl);
+      listing = hub.parseRepoFiles(
+        await deps.fetchJson(infoUrl, { signal: AbortSignal.timeout(12_000) }),
+        whisperModels
+      );
+    } catch (error) {
+      return this._hubRefusal(error);
+    }
+    const file = listing.files.find((entry) => entry.path === filePath);
+    if (!file || !file.downloadable || !file.sha256) {
+      return {
+        success: false,
+        code: "UNSUPPORTED_WHISPER_VARIANT",
+        reason: file?.reason || "format",
+        error: "This file cannot be installed as a local Whisper model",
+      };
+    }
+
+    const url = hub.resolveUrl(listing.repo, listing.revision, file.path);
+    let detected;
+    try {
+      assertAllowed(url);
+      const {
+        WHISPER_GGML_HEADER_BYTES,
+        parseWhisperGgmlHeader,
+        classifyWhisperGgmlHeader,
+      } = require("./whisperGgmlHeader");
+      const head = await deps.fetchHead(url, WHISPER_GGML_HEADER_BYTES);
+      detected = classifyWhisperGgmlHeader(parseWhisperGgmlHeader(head), whisperModels);
+    } catch (error) {
+      return this._hubRefusal(error);
+    }
+    if (detected.status !== "match") {
+      return {
+        success: false,
+        code: detected.status === "unknown" ? "INVALID_MODEL" : "UNSUPPORTED_WHISPER_VARIANT",
+        reason: detected.reason,
+        error: "This file is not a supported whisper.cpp GGML model",
+      };
+    }
+    const size = detected.size;
+    const entry = whisperModels[size];
+    if (file.sizeBytes && entry?.expectedSizeBytes) {
+      const ratio = file.sizeBytes / entry.expectedSizeBytes;
+      if (ratio < 0.6 || ratio > 1.4) {
+        return {
+          success: false,
+          code: "SIZE_MISMATCH",
+          error: `This file does not match ${entry.name}`,
+        };
+      }
+    }
+
+    // Same guards as import and the catalog download: one writer per slot, never overwrite.
+    const destination = path.join(modelsDir, entry.fileName);
+    if (
+      this.localModelDownloadStatus?.has?.("whisper", size) ||
+      this.whisperManager?.currentDownloadProcess
+    ) {
+      return {
+        success: false,
+        code: "DOWNLOAD_IN_PROGRESS",
+        error: "A Whisper download is already in progress",
+      };
+    }
+    if (this._whisperImportsInFlight.has(size)) {
+      return {
+        success: false,
+        code: "IMPORT_IN_PROGRESS",
+        error: "An import for this Whisper model is already in progress",
+      };
+    }
+    if (fs.existsSync(destination)) {
+      return {
+        success: false,
+        code: "ALREADY_INSTALLED",
+        model: size,
+        error: `${entry.fileName} is already installed`,
+      };
+    }
+
+    const { signal, abort } = deps.createDownloadSignal();
+    const downloadProcess = {
+      abort,
+      model: size,
+      phase: "progress",
+      percentage: 0,
+      downloadedBytes: 0,
+      totalBytes: file.sizeBytes || 0,
+    };
+    const sendProgress = (payload) =>
+      this.windowManager?.sendToControlPanel?.("whisper-download-progress", payload);
+    const tempPath = path.join(modelsDir, `.hub-${crypto.randomBytes(6).toString("hex")}.bin`);
+
+    this._whisperImportsInFlight.add(size);
+    if (this.whisperManager) this.whisperManager.currentDownloadProcess = downloadProcess;
+    this.localModelDownloadStatus?.start?.("whisper", size);
+    try {
+      await runLocalModelOperation(this.whisperManager, "transcription", size, async () => {
+        const {
+          bindLocalModelDownload,
+          assertLocalModelOperation,
+        } = require("./localModelPolicyGate");
+        const unbindPolicy = bindLocalModelDownload(this.whisperManager, abort);
+        try {
+          await fs.promises.mkdir(modelsDir, { recursive: true });
+          assertLocalModelOperation(this.whisperManager);
+          await deps.downloadFile(url, tempPath, {
+            timeout: 600000,
+            signal,
+            expectedSize: file.sizeBytes || 0,
+            expectedSha256: file.sha256,
+            onProgress: (downloadedBytes, totalBytes) => {
+              hubProgress?.(downloadedBytes, totalBytes);
+              downloadProcess.downloadedBytes = downloadedBytes;
+              downloadProcess.totalBytes = totalBytes;
+              downloadProcess.percentage =
+                totalBytes > 0 ? Math.round((downloadedBytes / totalBytes) * 100) : 0;
+              const progress = {
+                type: "progress",
+                model: size,
+                downloaded_bytes: downloadedBytes,
+                total_bytes: totalBytes,
+                percentage: downloadProcess.percentage,
+              };
+              const status = this._updateNativeModelDownloadStatus?.("whisper", size, progress);
+              sendProgress({ ...progress, sequence: status?.sequence });
+            },
+          });
+          // The bytes on disk must say the same as the header probed before the download.
+          const onDisk = await detectWhisperSlotFromFile(tempPath, whisperModels);
+          if (onDisk.status !== "match" || onDisk.size !== size) {
+            throw Object.assign(new Error("Downloaded file is not the expected Whisper model"), {
+              code: "INVALID_MODEL",
+            });
+          }
+          assertLocalModelOperation(this.whisperManager);
+          await fs.promises.chmod(tempPath, 0o600).catch(() => {});
+          // link() never replaces: a file that appeared meanwhile is kept.
+          try {
+            await fs.promises.link(tempPath, destination);
+          } catch (error) {
+            if (error.code === "EEXIST")
+              throw Object.assign(new Error(`${entry.fileName} is already installed`), {
+                code: "ALREADY_INSTALLED",
+              });
+            throw error;
+          }
+        } finally {
+          unbindPolicy();
+        }
+      });
+      rememberInstalledModel("whisperModels", "", size);
+      const status = this.localModelDownloadStatus?.has?.("whisper", size)
+        ? this.localModelDownloadStatus.finish("whisper", size)
+        : null;
+      sendProgress({ type: "complete", model: size, percentage: 100, sequence: status?.sequence });
+      return {
+        success: true,
+        model: size,
+        fileName: entry.fileName,
+        source: { repo: listing.repo, revision: listing.revision, path: file.path },
+      };
+    } catch (error) {
+      const code = error.isAbort ? "DOWNLOAD_CANCELLED" : error.code || "DOWNLOAD_FAILED";
+      const status = this.localModelDownloadStatus?.has?.("whisper", size)
+        ? this.localModelDownloadStatus.finish("whisper", size)
+        : null;
+      sendProgress({
+        type: "error",
+        model: size,
+        error: error.message,
+        code,
+        sequence: status?.sequence,
+      });
+      debugLogger.warn("Hugging Face Whisper download failed", { code, size });
+      return { success: false, code, error: error.message };
+    } finally {
+      await fs.promises.rm(tempPath, { force: true }).catch(() => {});
+      await fs.promises.rm(`${tempPath}.tmp`, { force: true }).catch(() => {});
+      if (this.whisperManager?.currentDownloadProcess === downloadProcess)
+        this.whisperManager.currentDownloadProcess = null;
+      this._whisperImportsInFlight.delete(size);
+    }
   }
 
   _syncStartupEnv(setVars, clearVars = []) {
@@ -1736,6 +2659,19 @@ class IPCHandlers {
       return async (event, ...args) => {
         const startedPolicy = this.effectivePolicyManager.getCurrent();
         const operation = { channel, args, remote, accountId: startedPolicy.accountId };
+        // Only the pill's live request belongs to its Cancel button. History and file
+        // uploads can later use the same provider through their own IPC channels.
+        if (channel === "proxy-assemblyai-transcription")
+          operation.liveDictationSenderId = event.sender.id;
+        // Retry and file routing can select a different provider. Capture the
+        // owner before dispatch waits, then enforce it only on the AssemblyAI route.
+        if (
+          channel === "proxy-assemblyai-transcription" ||
+          (channel === "retry-transcription" &&
+            args[1]?.cloudTranscriptionProvider === "assemblyai") ||
+          (channel === "transcribe-audio-file-byok" && args[0]?.provider === "assemblyai")
+        )
+          operation.dictationWorkspaceAtDispatch = captureDictationWorkspace();
         if (channel === "cloud-api-request")
           operation.args = [
             args[0],
@@ -1767,6 +2703,10 @@ class IPCHandlers {
         let streamPolicy;
         const controller = new AbortController();
         operation.signal = controller.signal;
+        const interrupted = () =>
+          controller.signal.reason?.code === "TRANSCRIPTION_CANCELLED"
+            ? { success: false, error: "Cancelled", code: "TRANSCRIPTION_CANCELLED" }
+            : policyBlockedFailure(this.effectivePolicyManager.getCurrent());
         this._productRequests.set(controller, operation);
         try {
           void this.refreshEffectivePolicy(event);
@@ -1777,7 +2717,7 @@ class IPCHandlers {
             this.effectivePolicyManager.getCurrent().accountId !== operation.accountId ||
             !mayStart(operation)
           )
-            return policyBlockedFailure(this.effectivePolicyManager.getCurrent());
+            return interrupted();
           if (streamProperty) {
             const previousStreamPolicy = this._remoteStreamPolicies.get(streamProperty);
             if (
@@ -1815,8 +2755,9 @@ class IPCHandlers {
               error: "Authentication context changed during the request",
             };
           }
-          if (controller.signal.aborted)
-            return policyBlockedFailure(this.effectivePolicyManager.getCurrent());
+          if (controller.signal.aborted) return interrupted();
+          if (operation.dictationCleanupSignal?.aborted)
+            return { success: false, ...ipcErrorFields(operation.dictationCleanupSignal.reason) };
           if (
             (!operation.remote || isSelfHostedProductOperation(operation.channel, operation.args)) &&
             runningOperationAllowed(
@@ -1864,6 +2805,18 @@ class IPCHandlers {
     const handleProduct = (channel, handler, remote = false) =>
       ipcMain.handle(channel, createProductHandler(channel, handler, remote));
     const handleRemoteProduct = (channel, handler) => handleProduct(channel, handler, true);
+    // Register file work before the product gate can await an effective policy.
+    const handleRemoteFile = (channel, handler) =>
+      ipcMain.handle(channel, (event, ...args) => {
+        const options = channel === "transcribe-audio-file-cloud" ? args[1] : args[0];
+        const { signal, release } = this._uploadCancelRegistry.register(options?.requestId);
+        const guarded = createProductHandler(
+          channel,
+          () => handler({ signal }, event, ...args),
+          true
+        );
+        return guarded(event, ...args).finally(release);
+      });
     const ownProductStream = (streaming) => {
       const operation = this._productRequestContext.getStore();
       if (!operation?.streamPolicy) return streaming;
@@ -1899,7 +2852,10 @@ class IPCHandlers {
                 ? "self-hosted"
                 : "providers";
       const turnsRemote = !operation.remote && mode !== "local";
-      operation.channel = "batch-transcription";
+      operation.channel =
+        route.transport === "proxied" && route.provider === "assemblyai"
+          ? "proxy-assemblyai-transcription"
+          : "batch-transcription";
       operation.args = [{ mode, provider: route.provider ?? "" }];
       operation.remote = mode !== "local";
       if (turnsRemote) {
@@ -1936,11 +2892,16 @@ class IPCHandlers {
         guard.accountId !== this.databaseManager.activeAccountId ||
         guard.authGeneration !== tokenStore.getState().generation);
     // Each handler takes at most one renderer argument, so the job's signal
-    // always lands after it and can't be supplied by the renderer.
-    const handleAudioFeature = (channel, purpose, handler) =>
+    // always lands after it and can't be supplied by the renderer. onRefused
+    // hears a refusal of work that did not go ahead, with that argument.
+    const handleAudioFeature = (channel, purpose, handler, onRefused) =>
       ipcMain.handle(channel, (event, options) =>
-        this._audioFeaturePolicy.run(event, purpose, (signal) => handler(event, options, signal))
+        this._audioFeaturePolicy.run(event, purpose, (signal) => handler(event, options, signal), {
+          onRefused: onRefused && ((failure) => onRefused(failure, options)),
+        })
       );
+    const auditMeetingRefusal = ({ code }, trigger, noteId) =>
+      this.meetingAuditLog?.recordingRefused({ noteId, trigger, reason: code });
     // Runs a job under the audio policy and the caller's own cancellation
     // ({ signal, release }); the handler gets one signal for both.
     const runAudioJob = (event, purpose, { signal, release }, handler) =>
@@ -2166,7 +3127,7 @@ class IPCHandlers {
       if (
         !isSettingsTarget(section) &&
         !isProviderSettingsTarget(section) &&
-        section !== "plansBilling"
+        !isPlansBillingTarget(section)
       ) {
         return { success: false };
       }
@@ -2522,13 +3483,20 @@ class IPCHandlers {
     // in the dictation renderer. Only confirmed renderer state may change the
     // main-process recording gate. Preparing reserves it before the renderer
     // opens the mic; an older attempt cannot release a newer reservation.
-    ipcMain.handle("dictation-lifecycle-state-changed", (event, state, attempt) => {
-      const dictationWindow = this.windowManager.mainWindow;
-      if (!isFromWindow(event, dictationWindow) || typeof attempt !== "string" || !attempt) {
-        return false;
+    ipcMain.handle(
+      "dictation-lifecycle-state-changed",
+      (event, state, attempt, voiceAgentRequested) => {
+        const dictationWindow = this.windowManager.mainWindow;
+        if (!isFromWindow(event, dictationWindow) || typeof attempt !== "string" || !attempt) {
+          return false;
+        }
+        return this.windowManager.setDictationLifecycleState(
+          state,
+          attempt,
+          voiceAgentRequested === true
+        );
       }
-      return this.windowManager.setDictationLifecycleState(state, attempt);
-    });
+    );
 
     // Dictionary handlers
     ipcMain.on("auto-learn-changed", (_event, enabled) => {
@@ -3097,19 +4065,27 @@ class IPCHandlers {
       return { claimed };
     });
 
-    ipcMain.handle("db-create-folder", (_event, name, spaceId, writeGuard) =>
+    ipcMain.handle("db-create-folder", (_event, name, spaceId, writeGuard, parentFolderId) =>
       isStaleNoteWrite(writeGuard)
         ? { success: false, error: "Account changed" }
-        : this.createFolderWithEffects(name, spaceId)
+        : this.createFolderWithEffects(name, spaceId, parentFolderId)
     );
 
     ipcMain.handle("db-delete-folder", async (event, id) => {
       const snapshots = this._captureMirrorDeletionNotes({ folder_id: id });
+      this._captureSubfolderDeletionNotes(id, snapshots);
       const result = this.databaseManager.deleteFolder(id);
       if (result?.success) {
         this.notifyVectorChanges();
         this._mirrorRemovedFolder(result, snapshots);
-        setImmediate(() => broadcastToWindows("folder-deleted", { id }));
+        // Subfolders first, as the database deleted them. Each event names every
+        // note the delete took, so a recording in one of them hears of it.
+        const noteIds = result.noteIds ?? [];
+        setImmediate(() => {
+          for (const folderId of result.folderIds ?? [id]) {
+            broadcastToWindows("folder-deleted", { id: folderId, noteIds });
+          }
+        });
       }
       return result;
     });
@@ -3132,6 +4108,16 @@ class IPCHandlers {
         if (result.folder) {
           setImmediate(() => broadcastToWindows("folder-synced", result.folder));
         }
+      }
+      return result;
+    });
+
+    ipcMain.handle("db-set-folder-parent", async (event, id, parentFolderId, writeGuard) => {
+      if (isStaleNoteWrite(writeGuard)) return { success: false, error: "Account changed" };
+      const result = this.databaseManager.setFolderParent(id, parentFolderId ?? null);
+      if (result?.success && result?.folder) {
+        this.noteFiles.containersChanged();
+        setImmediate(() => broadcastToWindows("folder-synced", result.folder));
       }
       return result;
     });
@@ -3161,6 +4147,10 @@ class IPCHandlers {
         return ACCOUNT_CHANGED_RESULT;
       }
       this.databaseManager.setActiveWorkspaceScope({ activeWorkspaceId, defaultWorkspaceId });
+      observeDictationWorkspace({
+        accountId: getScope().accountId,
+        workspaceId: activeWorkspaceId,
+      });
       return { success: true };
     });
 
@@ -3327,6 +4317,8 @@ class IPCHandlers {
       // After those two: they give the account the signed-out chats this moves
       // out of the stand-in along with the notes.
       const privateNotesClaimed = this._claimSignedOutPrivateNotes();
+      this.databaseManager.ensureAccountDefaultFolders();
+      this._flushAccountRepairMirrors();
       // After the claims, so the new account's notes include the ones it took over.
       if (accountChanged) this.noteFiles.accountChanged();
       if (accountChanged) {
@@ -3412,6 +4404,9 @@ class IPCHandlers {
           this.notifyVectorChanges();
           for (const noteId of result.deletedNoteIds) {
             this._asyncMirrorDelete(noteId, snapshots);
+          }
+          for (const note of result.relocatedNotes) {
+            if (!note.deleted_at) this._asyncMirrorWrite(note);
           }
           this.noteFiles.containersChanged();
           // The account's rows are already gone, so a vault that won't delete
@@ -3723,6 +4718,20 @@ class IPCHandlers {
     ipcMain.handle("db-get-note-by-client-id", (_, clientNoteId) =>
       this.databaseManager.getNoteByClientId(clientNoteId)
     );
+    // Scope changes run before useAuth waits for the sync lock. Cloud ownership
+    // evidence must still belong to the active account when its queued IPC lands.
+    const assertSyncAccountScope = (expectedScope) => {
+      const activeScope = accountScopeBinding.resolveActiveAccountScope({
+        ...tokenStore.getState(),
+        binding: accountScopeBinding.read(),
+      });
+      if (
+        !accountScopeBinding.matchesActiveAccountScope(expectedScope, activeScope) ||
+        this.databaseManager.activeAccountId !== expectedScope.accountId
+      ) {
+        throw new Error("Authentication context changed during sync acknowledgement");
+      }
+    };
     ipcMain.handle(
       "db-acknowledge-note-create",
       (_, id, snapshot, cloudId, cloudUpdatedAt, ownerUserId, options) => {
@@ -3789,17 +4798,32 @@ class IPCHandlers {
     ipcMain.handle("db-mark-note-sync-error", (_, id) =>
       this.databaseManager.markNoteSyncError(id)
     );
+    // No broadcast or mirror write: the note stays deleted until its delete is answered.
+    ipcMain.handle("db-keep-deleted-note-transcript", (_, id, transcript, writeGuard) => {
+      if (writeGuard === undefined || isStaleNoteWrite(writeGuard)) {
+        return { success: false, error: "Account changed" };
+      }
+      return this.databaseManager.keepTranscriptOnDeletedNote(id, transcript);
+    });
     ipcMain.handle("db-restore-note-after-denied-delete", (_, id) => {
       const result = this.databaseManager.restoreNoteAfterDeniedDelete(id);
       // Its files went when the delete was made locally.
       if (result?.success) this.noteFiles.queueNote(id);
+      // A synced restore reaches its windows with the snapshot pull that replaces
+      // it. A pending one keeps its own text, which that pull leaves alone.
+      const restored = result?.pending ? this.databaseManager.getNote(id) : null;
+      if (restored) setImmediate(() => broadcastToWindows("note-synced", restored));
       return result;
     });
-    ipcMain.handle("db-hard-delete-note", (_, id, expectedAuthGeneration) => {
+    // A pulled delete names the copy it decided from (options.expected); main
+    // leaves a row written since, so its text is decided again, not deleted.
+    ipcMain.handle("db-hard-delete-note", (_, id, expectedAuthGeneration, options) => {
       if (expectedAuthGeneration !== undefined && isStaleSyncAck(expectedAuthGeneration))
         return STALE_SYNC_ACK;
+      const expected =
+        options?.expected && typeof options.expected === "object" ? options.expected : undefined;
       const snapshots = this._captureMirrorDeletionNotes({ id });
-      const result = this.databaseManager.hardDeleteNote(id);
+      const result = this.databaseManager.hardDeleteNote(id, { expected });
       if (result?.success) {
         this.notifyVectorChanges();
         this._asyncMirrorDelete(id, snapshots);
@@ -3850,7 +4874,35 @@ class IPCHandlers {
         return this.databaseManager.markFolderSyncedIfUnchanged(id, snapshot, expectedCloudId);
       }
     );
+    ipcMain.handle("db-ensure-account-default-folders", (_, foreignCloudIds, expectedScope) => {
+      assertSyncAccountScope(expectedScope);
+      const before = this.databaseManager.getFolders();
+      this.databaseManager.ensureAccountDefaultFolders(
+        Array.isArray(foreignCloudIds)
+          ? foreignCloudIds.filter((cloudId) => typeof cloudId === "string")
+          : []
+      );
+      this._flushAccountRepairMirrors();
+      // A folder proved to be another account's is gone from this scope.
+      const kept = new Set(this.databaseManager.getFolders().map((folder) => folder.id));
+      setImmediate(() => {
+        for (const { id } of before) {
+          if (!kept.has(id)) broadcastToWindows("folder-deleted", { id });
+        }
+      });
+    });
     ipcMain.handle("db-get-folder-id-map", () => this.databaseManager.getFolderIdMap());
+    ipcMain.handle("db-apply-cloud-folder-parents", (_, links, expectedAuthGeneration) => {
+      if (expectedAuthGeneration !== undefined && isStaleSyncAck(expectedAuthGeneration))
+        return STALE_SYNC_ACK;
+      const changed = this.databaseManager.applyCloudFolderParents(links);
+      if (changed.length > 0) this.noteFiles.containersChanged();
+      setImmediate(() => {
+        for (const folder of changed) {
+          broadcastToWindows("folder-synced", folder);
+        }
+      });
+    });
     ipcMain.handle("db-get-pending-folder-deletes", () =>
       this.databaseManager.getPendingFolderDeletes()
     );
@@ -3867,21 +4919,32 @@ class IPCHandlers {
       const notes = (result.notes ?? []).filter((note) => this.databaseManager.getNote(note.id));
       setImmediate(() => {
         if (result.folder) broadcastToWindows("folder-synced", result.folder);
+        for (const subfolder of result.subfolders ?? []) {
+          broadcastToWindows("folder-synced", subfolder);
+        }
         for (const note of notes) {
           broadcastToWindows("note-synced", note);
         }
       });
       return { ...result, notes };
     });
-    ipcMain.handle("db-hard-delete-folder", (_, id, expectedAuthGeneration) => {
+    ipcMain.handle("db-hard-delete-folder", (_, id, expectedAuthGeneration, options) => {
       if (expectedAuthGeneration !== undefined && isStaleSyncAck(expectedAuthGeneration))
         return STALE_SYNC_ACK;
       const snapshots = this._captureMirrorDeletionNotes({ folder_id: id });
-      const result = this.databaseManager.hardDeleteFolder(id);
+      const result = this.databaseManager.hardDeleteFolder(id, options);
       if (result?.success) {
         this.notifyVectorChanges();
+        // Notes a pulled delete unfiled to their space's top level are among the
+        // relocated notes, so _mirrorRemovedFolder writes them.
         this._mirrorRemovedFolder(result, snapshots);
-        setImmediate(() => broadcastToWindows("folder-deleted", { id }));
+        setImmediate(() => {
+          // Before the folder goes, so a window showing one of them keeps it open.
+          for (const note of [...(result.preservedNotes ?? []), ...(result.unfiledNotes ?? [])]) {
+            broadcastToWindows("note-updated", note);
+          }
+          broadcastToWindows("folder-deleted", { id, noteIds: result.noteIds ?? [] });
+        });
       }
       return result;
     });
@@ -3898,7 +4961,8 @@ class IPCHandlers {
         // folder, so rewrite the relocated notes and drop the server-owned ones.
         this.notifyVectorChanges();
         this.noteFiles.containersChanged();
-        for (const note of result.relocatedNotes ?? []) {
+        const movedNotes = [...(result.relocatedNotes ?? []), ...(result.unfiledNotes ?? [])];
+        for (const note of movedNotes) {
           this._asyncMirrorWrite(note);
         }
         for (const noteId of result.deletedNoteIds ?? []) {
@@ -3907,7 +4971,7 @@ class IPCHandlers {
         setImmediate(() => {
           if (result.folder) broadcastToWindows("folder-synced", result.folder);
           else broadcastToWindows("folder-deleted", { id });
-          for (const note of result.relocatedNotes ?? []) {
+          for (const note of movedNotes) {
             broadcastToWindows("note-updated", note);
           }
           for (const noteId of result.deletedNoteIds ?? []) {
@@ -3947,6 +5011,16 @@ class IPCHandlers {
       isStaleSyncAck(expectedAuthGeneration)
         ? STALE_SYNC_ACK
         : this.databaseManager.markConversationCreateAttempted(id)
+    );
+    ipcMain.handle("db-mark-conversation-pending", (_, id, expectedAuthGeneration) =>
+      isStaleSyncAck(expectedAuthGeneration)
+        ? STALE_SYNC_ACK
+        : this.databaseManager.markConversationPending(id)
+    );
+    ipcMain.handle("db-get-synced-linked-conversations", (_, expectedAuthGeneration) =>
+      isStaleSyncAck(expectedAuthGeneration)
+        ? STALE_SYNC_ACK
+        : this.databaseManager.getSyncedLinkedConversations()
     );
     ipcMain.handle("db-clear-conversation-create-attempted", (_, id) =>
       this.databaseManager.clearConversationCreateAttempted(id)
@@ -4042,6 +5116,9 @@ class IPCHandlers {
         if (format === "txt") {
           const { markdownToPlainText } = await import("./markdownToPlainText.ts");
           exportContent = markdownToPlainText(note.content || "");
+          if (!exportContent.trim() && note.enhanced_content) {
+            exportContent = markdownToPlainText(note.enhanced_content);
+          }
         } else {
           exportContent = note.enhanced_content || note.content;
         }
@@ -4054,7 +5131,7 @@ class IPCHandlers {
       }
     });
 
-    ipcMain.handle("export-transcript", async (event, noteId, format) => {
+    ipcMain.handle("export-transcript", async (event, noteId, format, options) => {
       try {
         const note = this.databaseManager.getNote(noteId);
         if (!note) return { success: false, error: "Note not found" };
@@ -4082,16 +5159,41 @@ class IPCHandlers {
 
         if (result.canceled || !result.filePath) return { success: false };
 
+        // The renderer resolves the original recorder from the space roster;
+        // legacy segments need that fallback because they have no session recorder.
+        const recorderLabel =
+          typeof options?.recorderLabel === "string" ? options.recorderLabel.trim() : "";
+        const formatOptions = { recorderLabel };
         const transcriptFormatter = require("./transcriptFormatter");
         let exportContent;
         if (format === "txt") {
-          exportContent = transcriptFormatter.formatTxt(note, segments, speakerMappings);
+          exportContent = transcriptFormatter.formatTxt(
+            note,
+            segments,
+            speakerMappings,
+            formatOptions
+          );
         } else if (format === "srt") {
-          exportContent = transcriptFormatter.formatSrt(segments, speakerMappings, note);
+          exportContent = transcriptFormatter.formatSrt(
+            segments,
+            speakerMappings,
+            note,
+            formatOptions
+          );
         } else if (format === "md") {
-          exportContent = transcriptFormatter.formatMd(note, segments, speakerMappings);
+          exportContent = transcriptFormatter.formatMd(
+            note,
+            segments,
+            speakerMappings,
+            formatOptions
+          );
         } else {
-          exportContent = transcriptFormatter.formatJson(note, segments, speakerMappings);
+          exportContent = transcriptFormatter.formatJson(
+            note,
+            segments,
+            speakerMappings,
+            formatOptions
+          );
         }
 
         fs.writeFileSync(result.filePath, exportContent, "utf-8");
@@ -4258,8 +5360,6 @@ class IPCHandlers {
     });
 
     ipcMain.handle("transcribe-audio-file", async (event, filePath, options = {}) => {
-      // Uploads pass a requestId so cancel-upload-transcription can abort the
-      // local decode; flows without one (voice drafts) register nothing.
       const purpose = audioFilePurpose(filePath, options.purpose);
       const cancel = this._uploadCancelRegistry.register(options.requestId);
       return runAudioJob(event, purpose, cancel, async (signal) => {
@@ -4616,6 +5716,13 @@ class IPCHandlers {
     });
 
     ipcMain.handle("download-whisper-model", async (event, modelName) => {
+      if (this._whisperImportsInFlight?.has(modelName)) {
+        return {
+          success: false,
+          error: "An import for this Whisper model is already in progress",
+          code: "IMPORT_IN_PROGRESS",
+        };
+      }
       const hadActiveDownload = this.localModelDownloadStatus.has("whisper", modelName);
       this.localModelDownloadStatus.start("whisper", modelName);
       try {
@@ -4667,7 +5774,46 @@ class IPCHandlers {
       return this.whisperManager.listWhisperModels();
     });
 
+    ipcMain.handle("import-whisper-model", async (event, modelName) => {
+      return this._importWhisperModel(event, modelName);
+    });
+
+    ipcMain.handle("hf-whisper-search", async (event, query) => {
+      return this._searchHuggingFaceWhisper(event, query);
+    });
+
+    ipcMain.handle("hf-whisper-list-files", async (event, repoId) => {
+      return this._listHuggingFaceWhisperFiles(event, repoId);
+    });
+
+    ipcMain.handle("hf-whisper-download", async (event, request) => {
+      return this._downloadHuggingFaceWhisperFile(event, request);
+    });
+    ipcMain.handle("hf-models-search", (event, kind, query, sort, parameters, cursor) =>
+      this._handleHuggingFaceModels(event, "search", kind, query, sort, parameters, cursor)
+    );
+    ipcMain.handle("hf-models-list", (event, kind, repo, revision, filePath) =>
+      this._handleHuggingFaceModels(event, "list", kind, repo, revision, filePath)
+    );
+    ipcMain.handle("hf-download-active", (event, kind) =>
+      isFromWindow(event, this.windowManager?.controlPanelWindow)
+        ? this._hubDownloadJobs?.get(kind) || null
+        : null
+    );
+    ipcMain.handle("hf-models-download", (event, kind, request) =>
+      this._handleHuggingFaceModels(event, "download", kind, request)
+    );
+
     ipcMain.handle("delete-whisper-model", async (event, modelName) => {
+      if (this._whisperImportsInFlight?.has(modelName)) {
+        return {
+          model: modelName,
+          deleted: false,
+          success: false,
+          error: "Wait for the model import to finish before deleting it",
+        };
+      }
+      await this.prepareAccessibilityModelRemoval?.("recognition", modelName);
       return this.whisperManager.deleteWhisperModel(modelName);
     });
 
@@ -4903,6 +6049,7 @@ class IPCHandlers {
     // Clears the remembered GPU failure and reloads the server with the GPU
     // backend re-enabled (Retry on the "GPU could not be activated" state)
     ipcMain.handle("whisper-gpu-retry", async () => {
+      this.whisperManager.forgetSessionGpuFailures();
       this._syncStartupEnv({}, [
         "WHISPER_GPU_FAILED",
         ...Object.values(WHISPER_GPU_FAILURE_REASON_KEYS),
@@ -5034,6 +6181,7 @@ class IPCHandlers {
     });
 
     ipcMain.handle("delete-parakeet-model", async (_event, modelName) => {
+      await this.prepareAccessibilityModelRemoval?.("recognition", modelName);
       return this.parakeetManager.deleteParakeetModel(modelName);
     });
 
@@ -5833,6 +6981,8 @@ class IPCHandlers {
       }
     });
 
+    ipcMain.handle("import-language-model", (event) => this._importLanguageModel(event));
+
     ipcMain.handle("model-get-all", async () => {
       try {
         debugLogger.debug("model-get-all called", undefined, "ipc");
@@ -5921,6 +7071,11 @@ class IPCHandlers {
     ipcMain.handle("model-delete", async (event, modelId) => {
       try {
         const modelManager = require("./modelManagerBridge").default;
+        modelManager.ensureInitialized();
+        const info = modelManager.findModelById(modelId);
+        if (info) {
+          await this.prepareAccessibilityModelRemoval?.("llm", modelId, path.join(modelManager.modelsDir, info.model.fileName));
+        }
         await modelManager.deleteModel(modelId);
         return { success: true };
       } catch (error) {
@@ -6041,6 +7196,7 @@ class IPCHandlers {
         return await response.json();
       })
     );
+
 
     handleProviderTranscription(
       "proxy-mistral-transcription",
@@ -6186,47 +7342,47 @@ class IPCHandlers {
       return this.environmentManager.saveAllKeysToEnvFile();
     });
 
+    let lastDictationSpeechEngine;
     ipcMain.handle("sync-startup-preferences", async (event, prefs) => {
       const setVars = {};
       const clearVars = [];
+      let speechEngine = null;
 
       if (prefs.useLocalWhisper && prefs.model) {
-        // Local mode with model selected - set provider and model for pre-warming
         setVars.LOCAL_TRANSCRIPTION_PROVIDER = prefs.localTranscriptionProvider;
         if (prefs.language) setVars.DICTATION_LANGUAGE = prefs.language;
         if (isSherpaLocalProvider(prefs.localTranscriptionProvider)) {
+          speechEngine = "parakeet";
           setVars.PARAKEET_MODEL = prefs.model;
           clearVars.push("LOCAL_WHISPER_MODEL");
-          this.whisperManager.stopServer().catch((err) => {
-            debugLogger.error("Failed to stop whisper-server on provider switch", {
-              error: err.message,
-            });
-          });
         } else {
+          speechEngine = "whisper";
           setVars.LOCAL_WHISPER_MODEL = prefs.model;
           clearVars.push("PARAKEET_MODEL");
-          this.parakeetManager.stopServer().catch((err) => {
-            debugLogger.error("Failed to stop parakeet-server on provider switch", {
+        }
+      } else {
+        clearVars.push("LOCAL_TRANSCRIPTION_PROVIDER", "PARAKEET_MODEL", "LOCAL_WHISPER_MODEL");
+        if (!prefs.useLocalWhisper) speechEngine = "cloud";
+      }
+
+      // All windows resend these preferences on LLM route changes. A meeting
+      // can be decoding on either speech server while the dictation route stays put.
+      if (speechEngine !== lastDictationSpeechEngine) {
+        lastDictationSpeechEngine = speechEngine;
+        if (speechEngine === "cloud" || speechEngine === "parakeet") {
+          this.whisperManager.stopServer().catch((err) => {
+            debugLogger.error("Failed to stop whisper-server on dictation switch", {
               error: err.message,
             });
           });
         }
-      } else if (prefs.useLocalWhisper) {
-        // Local mode enabled but no model selected - clear pre-warming vars
-        clearVars.push("LOCAL_TRANSCRIPTION_PROVIDER", "PARAKEET_MODEL", "LOCAL_WHISPER_MODEL");
-      } else {
-        // Cloud mode - stop local servers to free RAM
-        clearVars.push("LOCAL_TRANSCRIPTION_PROVIDER", "PARAKEET_MODEL", "LOCAL_WHISPER_MODEL");
-        this.whisperManager.stopServer().catch((err) => {
-          debugLogger.error("Failed to stop whisper-server on cloud switch", {
-            error: err.message,
+        if (speechEngine === "cloud" || speechEngine === "whisper") {
+          this.parakeetManager.stopServer().catch((err) => {
+            debugLogger.error("Failed to stop parakeet-server on dictation switch", {
+              error: err.message,
+            });
           });
-        });
-        this.parakeetManager.stopServer().catch((err) => {
-          debugLogger.error("Failed to stop parakeet-server on cloud switch", {
-            error: err.message,
-          });
-        });
+        }
       }
 
       // TODO: drop legacy REASONING_PROVIDER / LOCAL_REASONING_MODEL clears once
@@ -6236,7 +7392,7 @@ class IPCHandlers {
       // No workspace policy governs this, so it applies before the policy settles.
       const modelManager = require("./modelManagerBridge").default;
       modelManager.serverManager.setKeepResident(prefs.keepLocalModelLoaded === true);
-      this.whisperManager.serverManager.setIdleTimeoutSeconds(
+      this.whisperManager?.serverManager?.setIdleTimeoutSeconds?.(
         prefs.whisperIdleUnloadEnabled === false ? 0 : prefs.whisperIdleTimeoutSeconds
       );
 
@@ -6245,6 +7401,7 @@ class IPCHandlers {
       // llama-server; signed out, the policy never loads.
       if (prefs.policySettled || !this._hasActiveAccountScope()) {
         const localServer = resolveLocalServerNeeds(prefs);
+        this.dictationCleanupPrewarm.setModel(localServer.cleanup);
 
         if (localServer.cleanup) {
           setVars.CLEANUP_PROVIDER = "local";
@@ -6574,7 +7731,9 @@ class IPCHandlers {
     const openSystemSettings = async (settingType) => {
       const platform = process.platform;
       const urls = SYSTEM_SETTINGS_URLS[platform];
-      const url = urls?.[settingType];
+      const useAppPicker =
+        platform === "darwin" && settingType === "accessibility" && usesAppControlPicker();
+      const url = useAppPicker ? PRIVACY_SETTINGS_URL : urls?.[settingType];
 
       if (!url) {
         // Platform doesn't support this settings URL
@@ -6595,6 +7754,7 @@ class IPCHandlers {
 
       try {
         await shell.openExternal(url);
+        if (useAppPicker) void this.clipboardManager.requestPostEventAccess();
         return { success: true };
       } catch (error) {
         debugLogger.error(`Failed to open ${settingType} settings:`, error);
@@ -6884,16 +8044,45 @@ class IPCHandlers {
         signal: signals.length ? AbortSignal.any(signals) : undefined,
       });
     };
-    const transcribeSelfHosted = async (route, audio, filename, signal) => {
+    const selfHostedRequest = (surface) => {
+      const token = this.environmentManager.getCustomTranscriptionKey()?.trim();
+      const saved = parseSelfHostedSttHeaders(
+        this.environmentManager.getSelfHostedSttHeaders?.() || ""
+      );
+      return {
+        ...selfHostedSttRequest(
+          saved[surface === "dictation" ? "dictation" : "upload"],
+          token ? { Authorization: `Bearer ${token}` } : {}
+        ),
+        redirect: "error",
+      };
+    };
+    ipcMain.handle("get-self-hosted-stt-headers", () =>
+      this.environmentManager.getSelfHostedSttHeaders()
+    );
+    const saveSelfHostedHeaders = saveSecretKey(
+      "getSelfHostedSttHeaders", "saveSelfHostedSttHeaders", "selfHostedSttHeaders"
+    );
+    ipcMain.handle("save-self-hosted-stt-headers", async (event, value) => {
+      if (typeof value !== "string") throw new TypeError("Headers must be serialized as a string");
+      const serialized = value;
+      const saved = parseSelfHostedSttHeaders(serialized);
+      // Validate before persisting credentials; the request helper rejects
+      // reserved names and newlines without exposing their values in errors.
+      selfHostedSttRequest(saved.dictation);
+      selfHostedSttRequest(saved.upload);
+      await saveSelfHostedHeaders(event, serialized);
+      return { success: true };
+    });
+    const transcribeSelfHosted = async (route, audio, filename, signal, surface = "dictation") => {
       assertAllowed(route.endpoint, { configuredOnly: true });
       const body = new FormData();
       body.append("file", audio, filename);
       if (route.model) body.append("model", route.model);
       if (route.language) body.append("language", route.language);
-      const token = this.environmentManager.getCustomTranscriptionKey()?.trim();
       const response = await proxyFetch(route.endpoint, {
         method: "POST",
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        ...selfHostedRequest(surface),
         body,
         signal,
       });
@@ -6954,7 +8143,7 @@ class IPCHandlers {
 
     registerProductHelpIpc({
       ipcMain,
-      getBasics: () => ({
+      getBasics: async () => ({
         // checkAccess reads the cached permission verdict; it never requests access.
         systemAudioPermission:
           process.platform === "darwin"
@@ -6968,7 +8157,7 @@ class IPCHandlers {
             : systemPreferences.getMediaAccessStatus("microphone"),
         accessibilityPermission:
           process.platform === "darwin"
-            ? systemPreferences.isTrustedAccessibilityClient(false)
+            ? (await this.clipboardManager.checkAccessibilityPermissions(true))
               ? "granted"
               : "not-granted"
             : "not-applicable",
@@ -7003,6 +8192,19 @@ class IPCHandlers {
     // doesn't retire the running work.
     const sameEnterpriseAudioScope = (previous, next) =>
       previous?.accountId === next.accountId && previous?.workspaceId === next.workspaceId;
+    // Personal uploads also have a workspace owner, even without an enterprise
+    // audio binding. Reconfirming the same personal workspace keeps them alive.
+    let dictationWorkspaceBinding;
+    const observeDictationWorkspace = (scope) => {
+      if (
+        !dictationWorkspaceBinding ||
+        !sameEnterpriseAudioScope(dictationWorkspaceBinding, scope)
+      ) {
+        dictationWorkspaceBinding?.controller.abort(createEnterpriseAudioConfigChangedError());
+        dictationWorkspaceBinding = { ...scope, controller: new AbortController() };
+      }
+      return dictationWorkspaceBinding.controller.signal;
+    };
     const enterpriseAudioStopReason = (previous, next) =>
       !previous
         ? undefined
@@ -7062,6 +8264,7 @@ class IPCHandlers {
           workspaceId: request.workspaceId,
           authGeneration: request.expectedAuthGeneration,
         };
+        observeDictationWorkspace(this._enterpriseAudioScope);
         return this.enterpriseIdentityManager.getConfig(request);
       },
     });
@@ -7073,6 +8276,15 @@ class IPCHandlers {
         scope.workspaceId === snapshot.workspaceId &&
         scope.authGeneration === snapshot.authGeneration
       );
+    };
+    // Give a confirmed personal scope the same freshness window as an enterprise config.
+    let personalDictationScope;
+    const rememberPersonalDictationScope = (scope) => {
+      personalDictationScope = {
+        ...scope,
+        revision: this._enterpriseAudioScopeRevision,
+        expiresAt: Date.now() + CONFIG_REFRESH_MS,
+      };
     };
     this.enterpriseIdentityManager = createEnterpriseIdentityManager({
       cachePath: path.join(app.getPath("userData"), "managed-enterprise-config.json"),
@@ -7099,6 +8311,17 @@ class IPCHandlers {
       },
       broadcast: (snapshot) => {
         if (!matchesEnterpriseAudioScope(snapshot)) return;
+        if (snapshot.code === "ENTERPRISE_REQUIRED") rememberPersonalDictationScope(snapshot);
+        else {
+          if (
+            personalDictationScope &&
+            sameEnterpriseAudioScope(personalDictationScope, snapshot)
+          ) {
+            dictationWorkspaceBinding?.controller.abort(createEnterpriseAudioConfigChangedError());
+            dictationWorkspaceBinding = undefined;
+          }
+          personalDictationScope = null;
+        }
         const old = continuedEnterpriseAudioBinding(snapshot);
         const required = enforcesEnterpriseTranscription(snapshot);
         if (
@@ -7119,6 +8342,85 @@ class IPCHandlers {
       },
       logger: debugLogger,
     });
+    // Even callers that only use verbatim text cause this endpoint to run cleanup.
+    const dictationWorkspace = () => {
+      const databaseWorkspace = this.databaseManager.activeWorkspaceId;
+      const enterpriseWorkspace = this._enterpriseAudioScope?.workspaceId;
+      if (databaseWorkspace && enterpriseWorkspace && databaseWorkspace !== enterpriseWorkspace)
+        throw createEnterpriseAudioConfigChangedError();
+      return databaseWorkspace ?? enterpriseWorkspace ?? null;
+    };
+    const captureDictationWorkspace = () => {
+      try {
+        return observeDictationWorkspace({
+          accountId: getScope().accountId,
+          workspaceId: dictationWorkspace(),
+        });
+      } catch (error) {
+        // A disagreement at dispatch stays a refusal even if the scopes later agree.
+        return AbortSignal.abort(error);
+      }
+    };
+    const getDictationCleanupSignal = async (event, workspaceSignal) => {
+      workspaceSignal.throwIfAborted();
+      const { accountId, authGeneration, authenticated } = getScope();
+      const workspaceId = dictationWorkspace();
+      if (workspaceSignal !== observeDictationWorkspace({ accountId, workspaceId }))
+        throw createEnterpriseAudioConfigChangedError();
+      const revision = this._enterpriseAudioScopeRevision;
+      if (!authenticated && !workspaceId) return workspaceSignal;
+      if (!accountId) throw createEnterpriseAudioConfigChangedError();
+      if (
+        personalDictationScope &&
+        personalDictationScope.accountId === accountId &&
+        personalDictationScope.authGeneration === authGeneration &&
+        personalDictationScope.workspaceId === workspaceId &&
+        personalDictationScope.revision === revision &&
+        personalDictationScope.expiresAt > Date.now()
+      )
+        return workspaceSignal;
+
+      let personal = true;
+      if (workspaceId) {
+        try {
+          const cleanup = await this.enterpriseIdentityManager.resolveProvider({
+            accountId,
+            workspaceId,
+            expectedAuthGeneration: authGeneration,
+            authHeaders: await getAuthHeader(event),
+            inferenceScope: "dictationCleanup",
+            setupMode: "manual",
+          });
+          if (cleanup.managed)
+            throw Object.assign(new Error(i18nMain.t("common.managedPolicyConflict")), {
+              code: "PROVIDER_POLICY_CONFLICT",
+              messageKey: "common.managedPolicyConflict",
+            });
+          personal = false;
+        } catch (error) {
+          if (error.code !== "ENTERPRISE_REQUIRED") throw error;
+        }
+      } else {
+        // At sign-in and during a switch, a missing workspace can still be resolving.
+        if (await getEnterpriseAudioRequest(event, undefined, "load"))
+          throw createEnterpriseAudioConfigChangedError();
+      }
+      workspaceSignal.throwIfAborted();
+      const current = getScope();
+      if (
+        revision !== this._enterpriseAudioScopeRevision ||
+        workspaceId !== dictationWorkspace() ||
+        current.accountId !== accountId ||
+        current.authGeneration !== authGeneration ||
+        current.authenticated !== authenticated
+      )
+        throw createEnterpriseAudioConfigChangedError();
+      if (personal) {
+        rememberPersonalDictationScope({ accountId, workspaceId, authGeneration });
+        return workspaceSignal;
+      }
+      return AbortSignal.any([workspaceSignal, audioRetirement.signal]);
+    };
     this.getEnterpriseAudioRequest = getEnterpriseAudioRequest;
     this.enterpriseAudioTransport = enterpriseAudioTransport;
     this.enterpriseAudioRuntime = createEnterpriseAudioRuntime({
@@ -7261,9 +8563,11 @@ class IPCHandlers {
 
     handleProduct("retry-transcription", async (event, id, settings = {}) => {
       const accountId = this.databaseManager.activeAccountId;
+      const operation = this._productRequestContext.getStore();
       const mode = settings.transcriptionMode ?? "local";
       if (mode !== "local" && mode !== "self-hosted") return LOCAL_ONLY_FAILURE;
-      if (!this.databaseManager.getTranscriptionById(id)) {
+      const recording = this.databaseManager.getTranscriptionById(id);
+      if (!recording) {
         return { success: false, error: "Audio file not found" };
       }
       const buffer = this.audioStorageManager.getAudioBuffer(id);
@@ -7271,7 +8575,10 @@ class IPCHandlers {
       let providerErrorContext = null;
       try {
         let result;
-        const preferredLanguage = settings?.preferredLanguage;
+        const preferredLanguage =
+          recording.route_kind === "translation"
+            ? settings?.translationSourceLanguage
+            : settings?.preferredLanguage;
         const language =
           preferredLanguage && preferredLanguage !== "auto"
             ? preferredLanguage.split("-")[0]
@@ -7354,7 +8661,11 @@ class IPCHandlers {
         const updated = this.databaseManager.getTranscriptionById(id);
         if (updated) {
           setImmediate(() => {
-            if (this.databaseManager.activeAccountId !== accountId) return;
+            if (
+              this.databaseManager.activeAccountId !== accountId ||
+              operation?.dictationCleanupSignal?.aborted
+            )
+              return;
             const transcription = this.databaseManager.getTranscriptionById(id);
             if (!transcription) return;
             broadcastToWindows("transcription-updated", transcription);
@@ -7366,6 +8677,7 @@ class IPCHandlers {
           success: true,
           transcription: updated,
           ...(result.warning ? { warning: result.warning } : {}),
+          ...(result.cleanedText ? { cleanedText: result.cleanedText } : {}),
         };
       } catch (rawError) {
         const error = providerErrorContext
@@ -7799,12 +9111,16 @@ class IPCHandlers {
       };
       const recoverConnection = async (error, restoreOldOnFailure) => {
         let recovered = false;
-        try {
-          recovered = await reconnectMeetingStreams({ restoreOldOnFailure });
-        } catch (reconnectError) {
-          debugLogger.error("Meeting stream recovery failed unexpectedly", {
-            error: reconnectError.message,
-          });
+        // A fatal provider error (refused key, used-up quota) fails every reconnect
+        // the same way, and each successful handshake would reset the retry count.
+        if (!error?.fatal) {
+          try {
+            recovered = await reconnectMeetingStreams({ restoreOldOnFailure });
+          } catch (reconnectError) {
+            debugLogger.error("Meeting stream recovery failed unexpectedly", {
+              error: reconnectError.message,
+            });
+          }
         }
         if (!recovered && !meetingFatalErrorSent) {
           meetingFatalErrorSent = true;
@@ -7833,7 +9149,7 @@ class IPCHandlers {
 
     const sendMeetingStreamingAudio = (streaming, buffer, capturedAt = null) => {
       const firstSampleAt = streaming.audioBytesSent === 0 ? capturedAt : null;
-      const sent = streaming.sendAudio(buffer);
+      const sent = streaming.sendAudio(buffer, capturedAt);
       if (
         sent &&
         streaming.isConnected &&
@@ -7851,13 +9167,24 @@ class IPCHandlers {
       if (!meetingReconnectReplaySources.has(source)) return;
       const copy = Buffer.from(buffer);
       const queue = meetingReconnectAudioBuffers[source];
-      queue.push({ buffer: copy, capturedAt });
+      // A chunk with no capture time is queued within a third of a second of its
+      // capture, and the replay must time it from then rather than from the hand-over.
+      queue.push({ buffer: copy, capturedAt: capturedAt ?? Date.now() });
       meetingReconnectAudioBytes[source] += copy.length;
       while (
         meetingReconnectAudioBytes[source] > MEETING_RECONNECT_BUFFER_MAX_BYTES &&
         queue.length > 1
       ) {
         meetingReconnectAudioBytes[source] -= queue.shift().buffer.length;
+      }
+    };
+
+    // A client that queues what it takes still holds some of it when its session ends
+    // unasked. That audio leads the replay, or it would reach no session.
+    const requeueUnsentMeetingAudio = (source, streaming) => {
+      if (!meetingReconnectReplaySources.has(source)) return;
+      for (const { buffer, capturedAt } of streaming?.takeUnsentAudio?.() ?? []) {
+        queueMeetingReconnectAudio(source, buffer, capturedAt);
       }
     };
 
@@ -7896,6 +9223,15 @@ class IPCHandlers {
           return false;
         }
 
+        // A reconnect clears the count only once its sockets have stayed up: a provider
+        // that accepts every handshake and then fails again would otherwise reconnect forever.
+        if (
+          meetingReconnectedAt &&
+          Date.now() - meetingReconnectedAt >= MEETING_RECONNECT_STABLE_MS
+        ) {
+          meetingReconnectCount = 0;
+          meetingReconnectedAt = 0;
+        }
         if (meetingReconnectCount >= MAX_MEETING_RECONNECTS) {
           debugLogger.error("Meeting reconnect limit reached", { count: meetingReconnectCount });
           return false;
@@ -7909,6 +9245,8 @@ class IPCHandlers {
           ...(!oldMic?.isConnected ? ["mic"] : []),
           ...(oldSystem && !oldSystem.isConnected ? ["system"] : []),
         ]);
+        requeueUnsentMeetingAudio("mic", oldMic);
+        requeueUnsentMeetingAudio("system", oldSystem);
         let newMic = null;
         let newSystem = null;
 
@@ -8004,7 +9342,7 @@ class IPCHandlers {
           meetingConnectionKey = getMeetingConnectionKey(options, credentialGeneration);
 
           debugLogger.info("Meeting streams reconnected", { attempt: meetingReconnectCount });
-          meetingReconnectCount = 0;
+          meetingReconnectedAt = Date.now();
           return true;
         } catch (error) {
           debugLogger.error("Meeting stream reconnect failed", {
@@ -8391,7 +9729,9 @@ class IPCHandlers {
     let meetingReconnectPromise = null;
     let meetingFatalErrorSent = false;
     let meetingReconnectCount = 0;
+    let meetingReconnectedAt = 0;
     const MAX_MEETING_RECONNECTS = 5;
+    const MEETING_RECONNECT_STABLE_MS = 10000;
     let meetingConnectionOptions = null;
     this.getMeetingTranscriptionOptions = () => meetingConnectionOptions;
     let meetingConnectionWin = null;
@@ -8566,6 +9906,12 @@ class IPCHandlers {
         }
       }
 
+      // A stream that drops after a reconnect began (two sessions expiring together)
+      // joins that reconnect's replay, or its audio would go nowhere until the swap.
+      if (meetingReconnectPromise && !streaming.isConnected) {
+        meetingReconnectReplaySources.add(source);
+        requeueUnsentMeetingAudio(source, streaming);
+      }
       queueMeetingReconnectAudio(source, outbound, capturedAt);
       const sent = sendMeetingStreamingAudio(streaming, outbound, capturedAt);
       if (synthetic) return;
@@ -9269,6 +10615,7 @@ class IPCHandlers {
       meetingReconnectPromise = null;
       meetingFatalErrorSent = false;
       meetingReconnectCount = 0;
+      meetingReconnectedAt = 0;
       meetingConnectionOptions = null;
       meetingConnectionWin = null;
       meetingConnectionKey = null;
@@ -9463,6 +10810,7 @@ class IPCHandlers {
         options.mode,
         options.model,
         options.baseUrl,
+        provider === "orukeet" ? options.transcriptionMode : null,
         options.pipelineOptions,
         readsSavedKey ? credentialGeneration : null,
         provider === "openai-realtime"
@@ -9533,6 +10881,10 @@ class IPCHandlers {
             } else {
               await streaming.connect({
                 apiKey: this.environmentManager.getCustomTranscriptionKey(),
+                headers:
+                  options.transcriptionMode === "self-hosted"
+                    ? selfHostedRequest("dictation").headers
+                    : {},
                 baseUrl: options.baseUrl,
               });
             }
@@ -9626,6 +10978,7 @@ class IPCHandlers {
       meetingDiarizationSegments = [];
       meetingConnectionWin = BrowserWindow.fromWebContents(event.sender);
       meetingReconnectCount = 0;
+      meetingReconnectedAt = 0;
       meetingFatalErrorSent = false;
       this.meetingDetectionEngine?.endRecordingSession();
       this.meetingDetectionEngine?.setUserRecording(true);
@@ -10087,7 +11440,10 @@ class IPCHandlers {
         meetingLocalTimer = null;
       }
       if (wasActive) broadcastToWindows("meeting-transcription-error", reason);
-      const stopped = meetingTranscriptionLifecycle.stopSession();
+      const stopped = meetingTranscriptionLifecycle.stopSession(
+        undefined,
+        reason === "accountChanged" || reason === "workspaceChanged" ? "account-change" : "policy"
+      );
       // The renderer still needs this result after its capture cleanup to bind
       // diarization to the resumed note's seed rows.
       if (policyMeetingStop && !policyMeetingStop.promise) policyMeetingStop.promise = stopped;
@@ -10207,7 +11563,7 @@ class IPCHandlers {
     };
 
     const meetingTranscriptionLifecycle = createMeetingTranscriptionLifecycle({
-      start: ({
+      start: async ({
         sessionId,
         ownerWebContents,
         options: { transcriptionOptions, authGeneration },
@@ -10218,12 +11574,22 @@ class IPCHandlers {
           authGeneration,
           promise: null,
         };
-        return startMeetingTranscription(
+        const result = await startMeetingTranscription(
           { sender: ownerWebContents },
           { ...transcriptionOptions, sessionId }
         );
+        if (result?.success)
+          this.meetingAuditLog?.recordingStarted({
+            sessionId,
+            noteId: transcriptionOptions.noteId,
+            trigger: transcriptionOptions.startSource,
+          });
+        return result;
       },
-      stop: (sessionId) => stopMeetingTranscription(sessionId),
+      stop: (sessionId, reason) => {
+        this.meetingAuditLog?.recordingStopped({ sessionId, reason });
+        return stopMeetingTranscription(sessionId);
+      },
       onError: (error, sessionId) => {
         debugLogger.error(
           "Meeting transcription owner-loss teardown failed",
@@ -10250,8 +11616,11 @@ class IPCHandlers {
         },
       });
     });
+    // The upstream renderer reports policy refusals for an enterprise audit.
+    // This independent edition has no managed audit transport.
+    ipcMain.handle("meeting-recording-refused", () => ({ success: true }));
 
-    ipcMain.handle("meeting-transcription-stop", async (event, expectedSessionId) => {
+    ipcMain.handle("meeting-transcription-stop", async (event, expectedSessionId, reason) => {
       const stopped = policyMeetingStop;
       if (stopped?.promise && stopped.sessionId === expectedSessionId) {
         if (
@@ -10264,7 +11633,9 @@ class IPCHandlers {
           ? result
           : { success: false, reason: "stale-session" };
       }
-      return meetingTranscriptionLifecycle.stopSession(expectedSessionId);
+      // "window-lost" and "app-quit" are main's own findings, never the renderer's.
+      const rendererReason = ["window-lost", "app-quit"].includes(reason) ? null : reason;
+      return meetingTranscriptionLifecycle.stopSession(expectedSessionId, rendererReason);
     });
 
     ipcMain.handle(
@@ -10278,6 +11649,15 @@ class IPCHandlers {
         return updated === true ? { success: true } : { success: false, reason: "stale-session" };
       }
     );
+
+    ipcMain.handle("meeting-transcription-set-mic-muted", (event, sessionId, muted) => {
+      const updated = this.meetingDetectionEngine?.setRecordingMicMuted(
+        sessionId,
+        muted === true,
+        event.sender
+      );
+      return updated === true ? { success: true } : { success: false, reason: "stale-session" };
+    });
 
     const streamingStartFailure = (err) => {
       const result = toPolicyFailure(err);
@@ -10616,8 +11996,8 @@ class IPCHandlers {
 
     // Answers at once: only the device read gates a window, and the
     // workspace verdict arrives by broadcast.
-    ipcMain.handle("get-effective-policy", (event) => {
-      void this.refreshEffectivePolicy(event);
+    ipcMain.handle("get-effective-policy", (event, options) => {
+      void this.refreshEffectivePolicy(event, { refresh: options?.refresh === true });
       return this.effectivePolicyManager.getCurrent();
     });
 
@@ -10628,10 +12008,13 @@ class IPCHandlers {
       return { success: this._uploadCancelRegistry.cancel(requestId) > 0 };
     });
 
-    handleRemoteProduct(
+    handleRemoteFile(
       "transcribe-audio-file-byok",
-      async (event, { filePath, requestId, purpose, remoteTranscriptionUrl, remoteTranscriptionModel, language } = {}) => {
-        const cancel = this._uploadCancelRegistry.register(requestId);
+      async (
+        cancel,
+        event,
+        { filePath, purpose, remoteTranscriptionUrl, remoteTranscriptionModel, language } = {}
+      ) => {
         return runAudioJob(event, audioFilePurpose(filePath, purpose), cancel, async (signal) => {
           let cleanupUpload;
           let providerErrorContext;
@@ -10667,7 +12050,10 @@ class IPCHandlers {
             providerErrorContext = selfHostedErrorContext(route);
             const contentType = providerContentType(upload.path);
             const audio = await require("node:fs").openAsBlob(upload.path, { type: contentType });
-            const text = await transcribeSelfHosted(route, audio, path.basename(upload.path), signal);
+            const text = await transcribeSelfHosted(
+              route, audio, path.basename(upload.path), signal,
+              audioFilePurpose(filePath, purpose)
+            );
             return { success: true, text };
           } catch (rawError) {
             if (signal.aborted) {
@@ -11389,7 +12775,9 @@ class IPCHandlers {
       // Join opens the meeting even when the org refuses to let it be recorded;
       // only the recording is subject to the policy.
       if (action === "join") this.meetingDetectionEngine.openNotificationJoinUrl(owner);
-      return this._audioFeaturePolicy.run(event, "meeting", respond);
+      return this._audioFeaturePolicy.run(event, "meeting", respond, {
+        onRefused: (failure) => auditMeetingRefusal(failure, "prompt"),
+      });
     });
     ipcMain.handle("confirm-meeting-note-navigation", (event, navigationId, status) =>
       this.windowManager.confirmMeetingNoteNavigation(event.sender, navigationId, status)
@@ -11411,8 +12799,12 @@ class IPCHandlers {
       this.meetingDetectionEngine?.closeMeetingNote(id);
     });
 
-    handleAudioFeature("start-manual-meeting", "meeting", () =>
-      this.windowManager.startManualMeeting()
+    // The pill's menu is the only renderer that starts a meeting by hand.
+    handleAudioFeature(
+      "start-manual-meeting",
+      "meeting",
+      () => this.windowManager.startManualMeeting({ startSource: "pill" }),
+      (failure) => auditMeetingRefusal(failure, "pill")
     );
 
     ipcMain.handle("get-meeting-notification-data", async (event) => {
@@ -11437,19 +12829,39 @@ class IPCHandlers {
     });
 
     // Note files (markdown mirror) handlers
-    ipcMain.handle("note-files-set-enabled", async (_event, enabled, customPath, options) => {
+    let awaitingNoteFilesStartup = true;
+    let pendingNoteFilesPath;
+    const finishNoteFilesSetup = () => {
+      this._noteFilesSync?.deleteMergedNotes(this.databaseManager.mergedNotes);
+      this._flushAccountRepairMirrors();
+    };
+    ipcMain.handle("note-files-set-enabled", async (event, enabled, customPath, options) => {
+      const startup = options?.startup === true;
+      const fromDictation = startup && isFromWindow(event, this.windowManager?.mainWindow);
+      if (
+        startup &&
+        !fromDictation &&
+        !isFromWindow(event, this.windowManager?.controlPanelWindow)
+      ) {
+        return { success: true };
+      }
       try {
-        if (!enabled) {
-          this.noteFiles.disable();
+        if (startup && (!fromDictation || !awaitingNoteFilesStartup)) {
+          if (await this._noteFilesSync?.retryInitialization()) finishNoteFilesSetup();
           return { success: true };
         }
-        const basePath = customPath || path.join(app.getPath("userData"), "notes");
-        await this.noteFiles.enable(basePath, { skipRebuild: Boolean(options?.skipRebuild) });
-        // Their rows are gone, and an old-layout file is only removed when it
-        // matches one.
-        for (const note of this.databaseManager.mergedNotes.splice(0)) {
-          this.noteFiles.deleteNote(note.id, note, note.speakerMappings);
+        // Later window requests can retry the current destination using main's settings.
+        awaitingNoteFilesStartup = false;
+        if (!enabled) {
+          if (!startup) this.noteFiles.disable();
+          return { success: true };
         }
+        const requestedPath = startup ? (pendingNoteFilesPath ?? customPath) : customPath;
+        const basePath = requestedPath || path.join(app.getPath("userData"), "notes");
+        await this.noteFiles.enable(basePath, {
+          skipRebuild: startup ? pendingNoteFilesPath === undefined : Boolean(options?.skipRebuild),
+        });
+        finishNoteFilesSetup();
         return { success: true };
       } catch (error) {
         debugLogger.error(
@@ -11463,8 +12875,14 @@ class IPCHandlers {
 
     ipcMain.handle("note-files-set-path", async (_event, newPath) => {
       try {
+        // A folder selection can arrive while the dictation renderer is still starting.
+        if (awaitingNoteFilesStartup) {
+          pendingNoteFilesPath = newPath;
+          return { success: true };
+        }
         if (!this.noteFiles.enabled) return { success: false, error: "Note files not enabled" };
         await this.noteFiles.setPath(newPath);
+        finishNoteFilesSetup();
         return { success: true };
       } catch (error) {
         debugLogger.error("Failed to set note-files path", { error: error.message }, "note-files");
@@ -11476,6 +12894,7 @@ class IPCHandlers {
       try {
         if (!this.noteFiles.enabled) return { success: false, error: "Note files not enabled" };
         await this.noteFiles.rebuild();
+        finishNoteFilesSetup();
         return { success: true };
       } catch (error) {
         debugLogger.error("Failed to rebuild note files", { error: error.message }, "note-files");

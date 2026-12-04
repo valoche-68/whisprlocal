@@ -6,7 +6,7 @@
 
 > WhisprLocal is an independent derivative. It is **not affiliated with, endorsed by, or operated by OpenWhispr, Gizmo Labs, or OpenAI**. Whisper is a model originally released by OpenAI; using it does not imply any affiliation.
 
-Project version **0.2.0** is based on **OpenWhispr 1.12.0**. The upstream tag and commit are tracked in [`upstream.json`](upstream.json).
+Project version **0.3.0** is based on **OpenWhispr 1.12.2**. The upstream tag and commit are tracked in [`upstream.json`](upstream.json).
 
 ## What stays familiar
 
@@ -88,6 +88,16 @@ For an MCP client, use the **absolute path to your installed executable**. The I
 ```
 
 MCP uses newline-delimited JSON-RPC over stdio. Tool calls modify the same local data as the desktop application; configure your MCP client's approval settings accordingly. Both clients give an explicit error when WhisprLocal is closed.
+
+## Live captions and read aloud
+
+Use **Live captions** below Integrations to caption the default audio output, or choose a specific output under Settings. After allowing captions in Settings, start or stop them from the tray icon's context menu. Drag the handle in the upper-right corner of the caption box to move it. WhisprLocal remembers its position.
+
+The speech recognition model converts audio to text. Choose Whisper or a compatible Sherpa engine such as NVIDIA Parakeet v3. Captions use pauses in speech to decide when to send each segment for recognition. For English-to-French captions, select English as the source and French as the output. Qwen3 1.7B is one option for translating the recognized text. When the source and destination match or the output is set to **Original**, WhisprLocal displays the recognized text directly. For automatic input, skipping translation on a match depends on the recognition engine reporting the detected language. English, French, Spanish and Portuguese are available as source and output languages.
+
+Use **Read aloud** to play pasted text, or press the global shortcut (default **Ctrl+Shift+F9**) to read an active selection exposed through AT-SPI or the Linux primary selection. Record a new shortcut in **Settings → Shortcuts**. Choose a Piper voice for the output language. Install the optional [Piper TTS](https://github.com/OHF-Voice/piper1-gpl) command (for example with `pipx install piper-tts`) and select its executable in settings. Some distributions use the name Piper for a mouse configuration utility.
+
+Open **Browse models** to explore public Hugging Face repositories by model name, repository ID, or link. Choose Whisper GGML from speech recognition, compatible text GGUF from translation, or Piper voices from read aloud. Sort by trends, likes, downloads, creation date, or last update. Translation also offers parameter filters and sorting when the Hub reports the model size. WhisprLocal downloads compatible files from supported publishers. You can also import a local GGML file, and WhisprLocal detects its Whisper variant. The translation settings accept compatible llama.cpp `.gguf` files. Read-aloud settings accept Piper voices with an adjacent `.onnx.json`. Inference runs locally. The caption and translation engines unload after five seconds of inactivity. Piper exits after synthesis.
 
 ## Privacy and network behavior
 

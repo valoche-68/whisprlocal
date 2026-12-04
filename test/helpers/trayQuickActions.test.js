@@ -21,7 +21,7 @@ function createTrayManager(calls, { dictating = false, meetingRefusal = null } =
     sendStartDictation: () => calls.push("start-dictation"),
     sendStopDictation: () => calls.push("stop-dictation"),
     openAgentWindow: () => calls.push("assistant"),
-    startManualMeeting: () => calls.push("meeting"),
+    startManualMeeting: (options) => calls.push(`meeting from ${options?.startSource}`),
     getMeetingRecordingRefusal: () => meetingRefusal,
   };
   return trayManager;
@@ -46,7 +46,7 @@ test("the tray menu leads with the dictation pill's quick actions", () => {
   assistant.click();
   meeting.click();
   // Each starts in the main process; the assistant opens its own window.
-  assert.deepEqual(calls, ["start-dictation", "assistant", "meeting"]);
+  assert.deepEqual(calls, ["start-dictation", "assistant", "meeting from tray"]);
 });
 
 test("the tray's listen item stops the recording it reflects", () => {
@@ -65,4 +65,25 @@ test("the tray's meeting item is disabled while the org refuses meeting recordin
   assert.equal(meetingItem(null).enabled, true);
   assert.equal(meetingItem({ code: "POLICY_MEETING_RECORDING_DISABLED" }).enabled, false);
   assert.equal(meetingItem({ code: "POLICY_UNRESOLVABLE" }).enabled, false);
+});
+
+test("the tray exposes a caption switch only when enabled in settings", async () => {
+  const manager = createTrayManager([]);
+  let enabled = false;
+  let running = false;
+  manager.setCaptionActions({
+    getState: () => ({ enabled, running }),
+    toggle: () => {
+      running = !running;
+    },
+  });
+  const captionItem = () =>
+    manager.buildContextMenuTemplate().find((item) => item.label?.startsWith("accessibility."));
+  assert.equal(captionItem(), undefined);
+  enabled = true;
+  assert.equal(captionItem()?.label, "accessibility.startCaptions");
+  await captionItem().click();
+  assert.equal(captionItem()?.label, "accessibility.stopCaptions");
+  await captionItem().click();
+  assert.equal(captionItem()?.label, "accessibility.startCaptions");
 });

@@ -6,7 +6,7 @@
 
 > Projet indépendant, **sans affiliation avec OpenWhispr, Gizmo Labs ou OpenAI**, sans approbation ni exploitation par ces organisations. Whisper est un modèle initialement publié par OpenAI ; son utilisation ne crée aucune affiliation.
 
-La version **0.2.0** du projet repose sur **OpenWhispr 1.12.0**. Le tag et le commit amont figurent dans [`upstream.json`](upstream.json).
+La version **0.3.0** du projet repose sur **OpenWhispr 1.12.2**. Le tag et le commit amont figurent dans [`upstream.json`](upstream.json).
 
 ## La même interface, centrée sur le local
 
@@ -70,6 +70,16 @@ whisprlocal --cli --help
 L’API expose les notes, dossiers, dictionnaire, extraits, historique et transcription de fichiers avec les modèles installés. Le pont écoute uniquement sur **127.0.0.1**. Son jeton technique est stocké dans `~/.whisprlocal/cli-bridge.json`, en mode **0600**, et lu automatiquement par les clients intégrés. Ne partagez pas ce fichier.
 
 L’écran Intégrations fournit la configuration MCP stdio à copier, avec le chemin absolu de votre exécutable. Les modifications d’un client MCP affectent les mêmes données locales : configurez les confirmations dans ce client. Si WhisprLocal est fermé, la CLI et le MCP affichent une erreur explicite.
+
+## Sous-titres et lecture à voix haute
+
+**Sous-titres**, sous Intégrations, transcrit la sortie audio par défaut. Le réglage permet aussi de choisir une sortie précise. Une fois les sous-titres autorisés dans les paramètres, démarre-les ou arrête-les depuis le menu de l’icône système. Fais glisser la poignée en haut à droite des sous-titres pour les déplacer. WhisprLocal mémorise leur position.
+
+Le modèle de reconnaissance vocale convertit l’audio en texte. Choisis Whisper ou un moteur Sherpa compatible comme NVIDIA Parakeet v3. Les sous-titres utilisent les pauses dans la parole pour découper le son. Pour sous-titrer de l’anglais en français, sélectionne ces deux langues. Qwen3 1.7B peut traduire le texte reconnu. Si les langues sont identiques ou si la sortie est réglée sur **Langue d’origine**, WhisprLocal affiche directement le texte reconnu. En mode automatique, ce raccourci dépend de la capacité du moteur à fournir la langue détectée. L’anglais, le français, l’espagnol et le portugais peuvent servir de langue source et de langue de sortie.
+
+**Lecture à voix haute** lit le texte collé ou la sélection courante via le raccourci configurable **Ctrl+Shift+F9**. Enregistre un autre raccourci dans **Paramètres → Raccourcis**. La sélection doit être accessible via AT-SPI ou la sélection primaire de Linux. Choisis une voix Piper dans la langue de lecture. Installe la commande facultative [Piper TTS](https://github.com/OHF-Voice/piper1-gpl), par exemple avec `pipx install piper-tts`, puis sélectionne son exécutable dans les réglages. Certaines distributions utilisent aussi le nom Piper pour un utilitaire de souris.
+
+Ouvre **Explorer les modèles** pour parcourir les dépôts publics de Hugging Face par nom de modèle, identifiant ou lien. Choisis des modèles Whisper GGML dans la reconnaissance vocale, des modèles de texte GGUF compatibles dans la traduction ou des voix Piper dans la lecture. Trie par tendance, mentions J’aime, téléchargements, date de création ou dernière mise à jour. Le catalogue de traduction peut aussi filtrer et trier par nombre de paramètres lorsque le Hub l’indique. WhisprLocal télécharge les fichiers compatibles des éditeurs pris en charge. Tu peux aussi importer un fichier GGML local et WhisprLocal détecte la variante de Whisper. Le réglage de traduction accepte les `.gguf` compatibles avec llama.cpp. Les réglages de lecture acceptent les voix Piper `.onnx` accompagnées de leur `.onnx.json`. Les traitements sont locaux. Les moteurs de sous-titrage et de traduction se déchargent après cinq secondes d’inactivité. Piper s’arrête après la synthèse.
 
 ## Confidentialité
 

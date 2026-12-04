@@ -6,7 +6,11 @@ import {
 import { isCloudCleanupMode, getSettings } from "../stores/settingsStore";
 import { isSelectableTinfoilModel } from "../config/retiredCloudModelPolicy.js";
 import { getCloudModelProviders, setTinfoilModelOverlay } from "./cloudModelCatalog";
-import { isUploadOnlyTranscriptionModel } from "./appTranscriptionProviders.js";
+import {
+  isNoteRecordingOnlyTranscriptionModel,
+  isUploadOnlyTranscriptionModel,
+} from "./appTranscriptionProviders.js";
+import { IMPORTED_LOCAL_PROVIDER_ID } from "./importedLocalModel";
 import { pickDefaultModelId } from "./providerDefaultModel";
 import { filterMeetingStreamingProviders } from "../helpers/meetingTranscriptionRouting";
 import type { InferenceMode } from "../types/electron";
@@ -293,7 +297,10 @@ export function isProviderValidForMode(provider: string, mode: InferenceMode): b
         modelRegistry.getCloudProviders().some((p) => p.id === provider)
       );
     case "local":
-      return modelRegistry.getAllProviders().some((p) => p.id === provider);
+      return (
+        provider === IMPORTED_LOCAL_PROVIDER_ID ||
+        modelRegistry.getAllProviders().some((p) => p.id === provider)
+      );
     case "enterprise":
       return isEnterpriseProvider(provider);
     default:
@@ -462,11 +469,24 @@ export function getStreamingTranscriptionProviders(): TranscriptionProviderData[
 }
 
 // Dictation's list (the Settings picker's and onboarding's): Upload is the
-// only screen that offers upload-only models.
+// only screen that offers upload-only models, and Note Recording the only one
+// that offers its realtime-only models.
 export function getDictationTranscriptionProviders(): TranscriptionProviderData[] {
   return modelRegistry.getTranscriptionProviders().map((p) => ({
     ...p,
-    models: p.models.filter((m) => !isUploadOnlyTranscriptionModel(p.id, m.id)),
+    models: p.models.filter(
+      (m) =>
+        !isNoteRecordingOnlyTranscriptionModel(p.id, m.id) &&
+        !isUploadOnlyTranscriptionModel(p.id, m.id)
+    ),
+  }));
+}
+
+// Audio Upload's list: every batch model, upload-only ones included.
+export function getUploadTranscriptionProviders(): TranscriptionProviderData[] {
+  return modelRegistry.getTranscriptionProviders().map((p) => ({
+    ...p,
+    models: p.models.filter((m) => !isNoteRecordingOnlyTranscriptionModel(p.id, m.id)),
   }));
 }
 

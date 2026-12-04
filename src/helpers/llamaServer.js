@@ -108,12 +108,17 @@ function buildResponseError(statusCode, body) {
 }
 
 class LlamaServerManager {
-  constructor() {
+  constructor({ sidecarName = "llama", idleTimeoutMs = IDLE_TIMEOUT_MS } = {}) {
+    this.sidecarName = sidecarName;
+    this.idleTimeoutMs = idleTimeoutMs;
     this.keepResident = false;
+    this.dictationModelPath = null;
     this.process = null;
     this.port = null;
     this.ready = false;
     this.activeRequest = null;
+    // Prompt measurement happens before the request is visible in /slots.
+    this.inferenceReservations = new Set();
     this.modelPath = null;
     // draftModelPath is the REQUESTED drafter (stable across identical requests, drives
     // the start() restart check); activeDraftModelPath is the one that actually loaded.
@@ -248,6 +253,28 @@ class LlamaServerManager {
     this.handoffs += 1;
   }
 
+  async withInferenceReservation(signal, run) {
+    const controller = new AbortController();
+    const reservation = {
+      signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
+      acquire: (modelPath) => {
+        if (!this.ready || this.modelPath !== modelPath) throw cancelledError();
+        this.inferenceReservations.add(controller);
+      },
+      release: () => this.inferenceReservations.delete(controller),
+    };
+    try {
+      return await run(reservation);
+    } finally {
+      reservation.release();
+    }
+  }
+
+  _cancelReservedInferences() {
+    for (const controller of this.inferenceReservations) controller.abort(cancelledError());
+    this.inferenceReservations.clear();
+  }
+
   async _policyAllowedStart(modelPath, options = {}) {
     if (this.stopPromise) await this.stopPromise;
 
@@ -259,7 +286,9 @@ class LlamaServerManager {
       contextSize: options.contextSize || DEFAULT_CONTEXT_SIZE,
     };
 
-    const busyDeadline = Date.now() + (options.busyWaitMs ?? DEFAULT_BUSY_WAIT_MS);
+    const dictationPrewarm = options.prewarm === "dictation";
+    const busyWaitMs = options.busyWaitMs ?? DEFAULT_BUSY_WAIT_MS;
+    let busyDeadline = Date.now() + busyWaitMs;
     // A caller that gives up during the wait must not still swap the model in.
     const { signal } = options;
 
@@ -269,9 +298,23 @@ class LlamaServerManager {
       // this request. Callers record the model they asked for as loaded once
       // this resolves, so it must never resolve on a startup for another one.
       while (this.startupPromise) {
-        if (servesRequest(this.startingRequest, request)) {
+        const starting = this.startingRequest;
+        if (servesRequest(starting, request) && !starting.preemption?.signal.aborted) {
+          // A foreground caller now owns the startup and its handoff to inference.
+          if (!options.prewarm) starting.preemption = null;
           this.cancelDeferredStop();
           return this.startupPromise;
+        }
+        if (starting.preemption && (!options.prewarm || starting.preemption.signal.aborted)) {
+          // A speculative load has no caller waiting for an answer. Reclaim its
+          // slot without charging native process teardown to the edit's busy wait.
+          starting.preemption.abort(cancelledError());
+          await this._waitFor(
+            this.startupPromise.catch(() => {}),
+            { signal }
+          );
+          busyDeadline = Date.now() + busyWaitMs;
+          continue;
         }
         await this._waitFor(
           this.startupPromise.catch(() => {}),
@@ -284,9 +327,13 @@ class LlamaServerManager {
         // inference(), so asking for the running server is its only activity.
         this.cancelDeferredStop();
         this.resetIdleTimer();
-        this._handOff();
+        if (!dictationPrewarm) this._handOff();
         return;
       }
+
+      // Never swap away another scope's model for speculative cleanup, even
+      // if that model loaded while the cleanup file was being validated.
+      if (dictationPrewarm && this.ready) throw modelBusyError();
 
       // A server that failed its health check has no answer left to protect.
       if (!this.process || !this.ready) break;
@@ -296,12 +343,19 @@ class LlamaServerManager {
       const server = this.process;
       const busy = await this._waitFor(this._isBusy(busyDeadline - Date.now()), { signal });
       if (this.startupPromise || this.process !== server) continue;
-      if (!busy) break;
+      if (!busy && !this.inferenceReservations.size) break;
       const remaining = busyDeadline - Date.now();
       if (remaining <= 0) throw modelBusyError();
       await this._waitFor(sleep(Math.min(remaining, BUSY_WAIT_POLL_MS)), { signal });
     }
 
+    request.preemption = dictationPrewarm ? new AbortController() : null;
+    const startupSignal = request.preemption?.signal ?? (options.abortStartup ? signal : undefined);
+    // A route change or cancelled take releases only an unclaimed startup.
+    // A matching foreground request clears preemption when it joins above.
+    const cancelUnclaimedStart = () => request.preemption?.abort(cancelledError());
+    if (signal?.aborted) throw cancelledError();
+    if (startupSignal) signal?.addEventListener("abort", cancelUnclaimedStart, { once: true });
     this.startingRequest = request;
     // Assigned before any await so waiters woken by the same startup cannot
     // both spawn.
@@ -310,12 +364,18 @@ class LlamaServerManager {
         if (this.process) await this.stop();
         // Residency may have been turned off while the old server stopped.
         this.clearIdleTimer();
-        await this._doStart(modelPath, options);
+        startupSignal?.throwIfAborted();
+        await this._doStart(modelPath, { ...options, startupSignal });
+        startupSignal?.throwIfAborted();
         // The ladder may have stepped the context down to get a GPU rung to
         // start; record what loaded, not what was asked for.
         this.contextSize = this.activeContextSize ?? request.contextSize;
-        this._handOff();
+        if (!request.preemption) this._handOff();
+      } catch (error) {
+        if (startupSignal?.aborted) await this.stop();
+        throw error;
       } finally {
+        if (startupSignal) signal?.removeEventListener("abort", cancelUnclaimedStart);
         this.startupPromise = null;
         this.startingRequest = null;
       }
@@ -348,7 +408,8 @@ class LlamaServerManager {
   // can't hold a restart up; but llama-server answers /slots between batches, so
   // one that goes unanswered is usually still evaluating a long prompt.
   async _isBusy(budgetMs) {
-    if (this.activeRequest || Date.now() < this.handoffUntil) return true;
+    if (this.inferenceReservations.size || this.activeRequest || Date.now() < this.handoffUntil)
+      return true;
     const handoffs = this.handoffs;
     const slots = await this._requestJson(
       "/slots",
@@ -423,7 +484,8 @@ class LlamaServerManager {
         binaryPaths.default,
         args,
         this._buildEnv(binaryPaths.default),
-        STARTUP_TIMEOUT_MS
+        STARTUP_TIMEOUT_MS,
+        options.startupSignal
       );
       this.activeBackend = "metal";
       this.activeDraftModelPath = this.draftModelPath;
@@ -524,7 +586,8 @@ class LlamaServerManager {
           rung.binary,
           rung.args,
           this._buildEnv(rung.binary),
-          rung.timeout
+          rung.timeout,
+          options.startupSignal
         );
         this.activeBackend = rung.backend;
         this.activeDraftModelPath = rung.mtp ? this.draftModelPath : null;
@@ -534,6 +597,7 @@ class LlamaServerManager {
         this.contextSize = this.activeContextSize;
         return;
       } catch (err) {
+        options.startupSignal?.throwIfAborted();
         lastError = err;
         if (next) {
           debugLogger.warn(`${rung.name} backend failed, falling back to ${next.name}`, {
@@ -573,10 +637,11 @@ class LlamaServerManager {
     return env;
   }
 
-  _startWithBinary(binaryPath, args, env, timeoutMs) {
+  _startWithBinary(binaryPath, args, env, timeoutMs, startupSignal) {
     return new Promise((resolve, reject) => {
       debugLogger.debug("Spawning llama-server", { binary: binaryPath, port: this.port, args });
 
+      startupSignal?.throwIfAborted();
       assertLocalModelOperation(this);
       const child = spawn(binaryPath, args, {
         stdio: ["ignore", "pipe", "pipe"],
@@ -586,7 +651,7 @@ class LlamaServerManager {
         detached: process.platform !== "win32",
       });
       this.process = child;
-      sidecarPidFile.write("llama", child.pid);
+      sidecarPidFile.write(this.sidecarName, child.pid);
 
       let stderrBuffer = "";
       let exitCode = null;
@@ -596,8 +661,11 @@ class LlamaServerManager {
       const settle = (fn) => {
         if (settled) return;
         settled = true;
+        startupSignal?.removeEventListener("abort", onAbort);
         fn();
       };
+      const onAbort = () => settle(() => reject(startupSignal.reason));
+      startupSignal?.addEventListener("abort", onAbort, { once: true });
 
       child.stdout.on("data", (data) => {
         debugLogger.debug("llama-server stdout", { data: data.toString().trim() });
@@ -621,10 +689,11 @@ class LlamaServerManager {
         // A SIGKILLed server can exit after stop() moved on and the next one
         // spawned; losing that one's handle would orphan it.
         if (this.process && this.process !== child) return;
+        this._cancelReservedInferences();
         this.ready = false;
         this.process = null;
         this.stopHealthCheck();
-        sidecarPidFile.clear("llama");
+        sidecarPidFile.clear(this.sidecarName);
       });
 
       const getProcessInfo = () => ({ stderr: stderrBuffer, exitCode, exitSignal });
@@ -659,7 +728,9 @@ class LlamaServerManager {
         }
 
         pollCount++;
-        if (await this.checkHealth()) {
+        const healthy = await this.checkHealth();
+        if (settled) return;
+        if (healthy) {
           this.ready = true;
           debugLogger.debug("llama-server ready", {
             startupTimeMs: Date.now() - startTime,
@@ -780,25 +851,43 @@ class LlamaServerManager {
     else if (this.process && !this.startupPromise) this.resetIdleTimer();
   }
 
+  holdForDictation(modelPath, signal) {
+    if (signal.aborted || this.modelPath !== modelPath) return;
+    this.dictationModelPath = modelPath;
+    this.clearIdleTimer();
+    signal.addEventListener(
+      "abort",
+      () => {
+        this.dictationModelPath = null;
+        if (this.ready && this.modelPath === modelPath) this.resetIdleTimer();
+      },
+      { once: true }
+    );
+  }
+
   resetIdleTimer() {
     this.clearIdleTimer();
     // Explicit stop, model/context changes and app shutdown still release it.
-    if (this.keepResident) return;
+    if (
+      this.keepResident ||
+      (this.dictationModelPath && this.dictationModelPath === this.modelPath)
+    )
+      return;
     const timer = setTimeout(async () => {
       // Streaming chat talks to the port directly, so only the server knows
       // whether an answer that outlived the timeout is still being generated.
       const busy = await this._slotsBusy();
       if (this.idleTimer !== timer) return;
-      if (busy) {
+      if (busy || this.inferenceReservations.size) {
         this.resetIdleTimer();
         return;
       }
       debugLogger.info("llama-server idle timeout reached, stopping to free VRAM", {
-        timeoutMs: IDLE_TIMEOUT_MS,
+        timeoutMs: this.idleTimeoutMs,
         model: this.modelPath ? path.basename(this.modelPath) : null,
       });
       this.stop();
-    }, IDLE_TIMEOUT_MS);
+    }, this.idleTimeoutMs);
     // Freeing an idle server is housekeeping; it must never hold the process open.
     timer.unref();
     this.idleTimer = timer;
@@ -818,7 +907,7 @@ class LlamaServerManager {
     const isCurrent = () =>
       this.process === server && (!cancelOnReuse || this.deferredStop === request);
     while (server && isCurrent()) {
-      if (!(await this._slotsBusy())) break;
+      if (!(await this._slotsBusy()) && !this.inferenceReservations.size) break;
       if (!isCurrent()) break;
       await new Promise((resolve) => setTimeout(resolve, SLOT_POLL_INTERVAL_MS).unref?.());
     }
@@ -920,6 +1009,7 @@ class LlamaServerManager {
     if (typeof templated?.prompt !== "string") return null;
 
     assertLocalModelOperation(this);
+    options.signal?.throwIfAborted();
     const tokenized = await this._requestJson("/tokenize", { content: templated.prompt });
     return Array.isArray(tokenized?.tokens) ? tokenized.tokens.length : null;
   }
@@ -974,6 +1064,7 @@ class LlamaServerManager {
           port: this.port,
           path: "/v1/chat/completions",
           method: "POST",
+          signal: options.signal,
           headers: {
             "Content-Type": "application/json",
             "Content-Length": Buffer.byteLength(body),
@@ -1054,7 +1145,7 @@ class LlamaServerManager {
       req.end();
     }).finally(() => {
       if (this.activeRequest === req) this.activeRequest = null;
-      this.resetIdleTimer();
+      if (this.ready && this.process) this.resetIdleTimer();
     });
   }
 
@@ -1075,6 +1166,7 @@ class LlamaServerManager {
 
   async _stop() {
     this.ready = false;
+    this._cancelReservedInferences();
     this.cancelDeferredStop();
     this.clearIdleTimer();
     this.stopHealthCheck();

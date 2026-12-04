@@ -1,3 +1,5 @@
+import LocalAccessibility from "./LocalAccessibility";
+import LocalLanguageModels from "./settings/LocalLanguageModels";
 import { useRegistryVersion } from "../hooks/useRegistryVersion";
 import WhisperIdleSettings from "./settings/WhisperIdleSettings";
 import { version as upstreamVersion } from "../../upstream.json";
@@ -84,6 +86,7 @@ import { updatePolicyMessageKey } from "../utils/updatePolicyMessage";
 import PromptStudio from "./ui/PromptStudio";
 import { ProviderTabs } from "./ui/ProviderTabs";
 import { HotkeyListInput } from "./ui/HotkeyListInput";
+import { HotkeyInput } from "./ui/HotkeyInput";
 import { useHotkeyRegistration } from "../hooks/useHotkeyRegistration";
 import { useHotkeyModeInfo } from "../hooks/useHotkeyModeInfo";
 import { useLocalStorage } from "../hooks/useLocalStorage";
@@ -147,7 +150,6 @@ import {
   useSettingsStore,
   type HotkeyRegistrationResult,
 } from "../stores/settingsStore";
-import { useWorkspaceStore } from "../stores/workspaceStore";
 import { decideProPlanCardCta, storeSubscriptionsUrl } from "../lib/upsell";
 import {
   canChangeCloudBackupPreference,
@@ -168,16 +170,6 @@ import WorkspacePeopleSection from "./settings/WorkspacePeopleSection";
 import WorkspaceTeamspacesSection from "./settings/WorkspaceTeamspacesSection";
 import WorkspaceDeveloperSection from "./settings/WorkspaceDeveloperSection";
 import type { SettingsSectionType } from "../lib/settingsNav";
-import {
-  businessDowngradeAction,
-  enterpriseManageAction,
-  enterpriseTileCta,
-  entitledWorkspacePlans,
-  type EnterpriseTileCta,
-} from "../lib/workspaceBilling";
-import { WorkspacePlanActionButton } from "./settings/WorkspacePlanActionButton";
-import WorkspaceBillingOverview from "./settings/WorkspaceBillingOverview";
-import EnterpriseCheckoutDialog from "./settings/EnterpriseCheckoutDialog";
 import CreateWorkspaceDialog from "./CreateWorkspaceDialog";
 import ProfileSection from "./settings/ProfileSection";
 import ToneStyleSection from "./settings/ToneStyleSection";
@@ -543,6 +535,8 @@ function TranscriptionSection({
   toast,
 }: TranscriptionSectionProps) {
   const { t } = useTranslation();
+  const selfHostedHeaders = useSettingsStore((s) => s.selfHostedSttHeaders.dictation);
+  const setSelfHostedSttHeaders = useSettingsStore((s) => s.setSelfHostedSttHeaders);
   const policySnapshot = usePolicySnapshot();
   const enterpriseTranscriptionSetupMode = useSettingsStore(
     (s) => s.enterpriseTranscriptionSetupMode
@@ -809,6 +803,8 @@ function TranscriptionSection({
               onUrlChange={setRemoteTranscriptionUrl}
               model={remoteTranscriptionModel}
               onModelChange={setRemoteTranscriptionModel}
+              headers={selfHostedHeaders}
+              onHeadersChange={(rows) => setSelfHostedSttHeaders("dictation", rows)}
             />
           )}
         </>
@@ -882,7 +878,11 @@ function AiModelsSection({ useCleanupModel, setUseCleanupModel, toast }: AiModel
             label={t("settingsPage.aiModels.enableTextCleanup")}
             description={t("settingsPage.aiModels.enableTextCleanupDescription")}
           >
-            <Toggle checked={useCleanupModel} onChange={setUseCleanupModel} />
+            <Toggle
+              ariaLabel={t("settingsPage.aiModels.enableTextCleanup")}
+              checked={useCleanupModel}
+              onChange={setUseCleanupModel}
+            />
           </SettingsRow>
         </SettingsPanelRow>
       </SettingsPanel>
@@ -1090,6 +1090,7 @@ function LlmsTabs({
       {agentAllowed && (
         <TabPanel active={tab === "chatIntelligence"}>{renderChatIntelligence()}</TabPanel>
       )}
+      <LocalLanguageModels />
       <LocalOffInstalledModels scope="llm" />
     </div>
   );
@@ -1434,27 +1435,6 @@ export default function SettingsPage({
 
   const { theme, setTheme } = useTheme();
   const usage = useUsage();
-  const billingWorkspaces = useWorkspaceStore((s) => s.workspaces);
-  const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
-  const billingWorkspacesLoaded = useWorkspaceStore((s) => s.loaded);
-  const [enterpriseCheckoutOpen, setEnterpriseCheckoutOpen] = useState(false);
-  const [enterpriseWorkspaceCreateOpen, setEnterpriseWorkspaceCreateOpen] = useState(false);
-  // Until the store resolves, an empty list would make enterpriseTileCta answer
-  // "createWorkspace" for everyone — including members who must never be routed
-  // into creating a workspace. Fall back to contact sales for that window.
-  const enterpriseCta: EnterpriseTileCta = billingWorkspacesLoaded
-    ? enterpriseTileCta(billingWorkspaces, activeWorkspaceId)
-    : { action: "contactSales", ownerName: null };
-  // The grid's Pro badge is the personal plan; these mark what workspaces provide.
-  const workspacePlans = billingWorkspacesLoaded
-    ? entitledWorkspacePlans(billingWorkspaces)
-    : new Set<string>();
-  const enterpriseAction = billingWorkspacesLoaded
-    ? enterpriseManageAction(billingWorkspaces, activeWorkspaceId)
-    : null;
-  const businessAction = billingWorkspacesLoaded
-    ? businessDowngradeAction(billingWorkspaces, activeWorkspaceId)
-    : null;
   const { accountPlan, isWorkspaceCovered, coveringWorkspaceNames, coveringPlanLabel, planLabel } =
     useAccountPlan(usage);
   const hasShownApproachingToast = useRef(false);
@@ -1502,8 +1482,40 @@ export default function SettingsPage({
       registerFn: meetingRegisterFn,
     });
 
-  // Agent hotkey setters resolve to false when main-process registration fails;
-  // surface it and return the result so HotkeyListInput rolls the row back.
+  const [readAloudShortcut, setReadAloudShortcut] = useState<string | null>(null);
+  useEffect(() => {
+    if (activeSection !== "hotkeys" || !window.electronAPI?.accessibilityAction) return;
+    let active = true;
+    const remove = window.electronAPI.onAccessibilityStatus?.((_state, settings) => {
+      if (active) setReadAloudShortcut(settings.shortcut);
+    });
+    void window.electronAPI.accessibilityAction("get").then(
+      (response) => {
+        const settings = (response?.data as { settings?: { shortcut?: string } } | undefined)
+          ?.settings;
+        if (active && settings?.shortcut) setReadAloudShortcut(settings.shortcut);
+      },
+      () => {}
+    );
+    return () => {
+      active = false;
+      remove?.();
+    };
+  }, [activeSection]);
+
+  const registerReadAloudShortcut = useCallback(async (shortcut: string) => {
+    try {
+      const response = await window.electronAPI?.accessibilityAction?.("save", { shortcut });
+      const saved = (response?.data as { shortcut?: string } | undefined)?.shortcut;
+      if (saved !== shortcut) return { success: false };
+      setReadAloudShortcut(saved);
+      return { success: true };
+    } catch {
+      return { success: false };
+    }
+  }, []);
+
+  // A failed registration must leave the previous shortcut in the input.
   const [isAgentHotkeyCommitting, setIsAgentHotkeyCommitting] = useState(false);
   const commitAgentHotkey = useCallback(
     async (setter: (key: string) => Promise<HotkeyRegistrationResult>, key: string) => {
@@ -1532,10 +1544,11 @@ export default function SettingsPage({
           "settingsPage.general.meetingHotkey.title": meetingKey,
           "settingsPage.general.voiceAgentHotkey.title": voiceAgentKey,
           "settingsPage.general.translationHotkey.title": translationKey,
+          "accessibility.readAloudShortcut": readAloudShortcut ?? "",
         },
         t
       ),
-    [meetingKey, voiceAgentKey, translationKey, t]
+    [meetingKey, voiceAgentKey, translationKey, readAloudShortcut, t]
   );
 
   const validateMeetingHotkey = useCallback(
@@ -1546,10 +1559,11 @@ export default function SettingsPage({
           "settingsPage.general.hotkey.title": dictationKey,
           "settingsPage.general.voiceAgentHotkey.title": voiceAgentKey,
           "settingsPage.general.translationHotkey.title": translationKey,
+          "accessibility.readAloudShortcut": readAloudShortcut ?? "",
         },
         t
       ),
-    [dictationKey, voiceAgentKey, translationKey, t]
+    [dictationKey, voiceAgentKey, translationKey, readAloudShortcut, t]
   );
 
   const validateVoiceAgentHotkey = useCallback(
@@ -1560,10 +1574,11 @@ export default function SettingsPage({
           "settingsPage.general.hotkey.title": dictationKey,
           "settingsPage.general.meetingHotkey.title": meetingKey,
           "settingsPage.general.translationHotkey.title": translationKey,
+          "accessibility.readAloudShortcut": readAloudShortcut ?? "",
         },
         t
       ),
-    [dictationKey, meetingKey, translationKey, t]
+    [dictationKey, meetingKey, translationKey, readAloudShortcut, t]
   );
 
   const validateTranslationHotkey = useCallback(
@@ -1574,10 +1589,35 @@ export default function SettingsPage({
           "settingsPage.general.hotkey.title": dictationKey,
           "settingsPage.general.meetingHotkey.title": meetingKey,
           "settingsPage.general.voiceAgentHotkey.title": voiceAgentKey,
+          "accessibility.readAloudShortcut": readAloudShortcut ?? "",
         },
         t
       ),
-    [dictationKey, meetingKey, voiceAgentKey, t]
+    [dictationKey, meetingKey, voiceAgentKey, readAloudShortcut, t]
+  );
+
+  const validateReadAloudShortcut = useCallback(
+    (hotkey: string) => {
+      const modifier =
+        /^(?:Left|Right)?(?:Alt|Option|Control|Ctrl|Shift|Super|Command|CommandOrControl|Meta)$/i;
+      if (
+        hotkey.split("+").every((key) => modifier.test(key)) ||
+        /^MouseButton\d+$/i.test(hotkey)
+      ) {
+        return t("accessibility.readAloudShortcutNeedsKey");
+      }
+      return validateHotkeyForSlot(
+        hotkey,
+        {
+          "settingsPage.general.hotkey.title": dictationKey,
+          "settingsPage.general.meetingHotkey.title": meetingKey,
+          "settingsPage.general.voiceAgentHotkey.title": voiceAgentKey,
+          "settingsPage.general.translationHotkey.title": translationKey,
+        },
+        t
+      );
+    },
+    [dictationKey, meetingKey, voiceAgentKey, translationKey, t]
   );
 
   const {
@@ -2210,6 +2250,10 @@ export default function SettingsPage({
 
   const renderSectionContent = () => {
     switch (activeSection) {
+      case "liveCaptions":
+        return <LocalAccessibility key="captions" mode="captions" settingsOnly />;
+      case "readAloud":
+        return <LocalAccessibility key="speech" mode="speech" settingsOnly />;
       case "toneStyle":
         return (
           <ToneStyleSection
@@ -3254,6 +3298,27 @@ EOF`,
                 </SettingsPanelRow>
               </SettingsPanel>
             </div>
+
+            {readAloudShortcut !== null && (
+              <div>
+                <SectionHeader
+                  title={t("accessibility.readAloudShortcut")}
+                  description={t("accessibility.readAloudShortcutDescription")}
+                />
+                <SettingsPanel>
+                  <SettingsPanelRow>
+                    <HotkeyInput
+                      value={readAloudShortcut}
+                      onChange={(shortcut) =>
+                        void commitAgentHotkey(registerReadAloudShortcut, shortcut)
+                      }
+                      validate={validateReadAloudShortcut}
+                      disabled={isAgentHotkeyCommitting}
+                    />
+                  </SettingsPanelRow>
+                </SettingsPanel>
+              </div>
+            )}
 
             {/* Meeting Mode Hotkey */}
             <div>

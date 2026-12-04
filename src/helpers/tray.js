@@ -1,4 +1,4 @@
-const { Tray, Menu, nativeImage, app, systemPreferences } = require("electron");
+const { Tray, Menu, nativeImage, app, systemPreferences, Notification } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const debugLogger = require("./debugLogger");
@@ -45,6 +45,11 @@ class TrayManager {
 
   setWindowManager(windowManager) {
     this.windowManager = windowManager;
+  }
+
+  setCaptionActions(actions) {
+    this.captionActions = actions;
+    this.updateTrayMenu();
   }
 
   setCreateControlPanelCallback(callback) {
@@ -267,6 +272,8 @@ class TrayManager {
   buildContextMenuTemplate() {
     const dictationVisible = this.windowManager?.isDictationPanelVisible?.() ?? false;
     const dictating = this.windowManager?.isDictating?.() ?? false;
+    const captionActions = this.captionActions;
+    const captions = captionActions?.getState();
 
     return [
       {
@@ -287,8 +294,34 @@ class TrayManager {
         // it under policy; the pill's menu hides it then, the tray disables it.
         label: i18nMain.t("app.commandMenu.startMeetingRecording"),
         enabled: !this.windowManager?.getMeetingRecordingRefusal?.(),
-        click: () => this.windowManager?.startManualMeeting(),
+        click: () => this.windowManager?.startManualMeeting({ startSource: "tray" }),
       },
+      ...(captions?.enabled
+        ? [
+            {
+              label: i18nMain.t(
+                captions.running ? "accessibility.stopCaptions" : "accessibility.startCaptions"
+              ),
+              click: async () => {
+                try {
+                  await captionActions.toggle();
+                } catch (error) {
+                  debugLogger.warn(
+                    "Could not switch live captions",
+                    { error: error.message },
+                    "tray"
+                  );
+                  if (Notification?.isSupported()) {
+                    new Notification({
+                      title: i18nMain.t("accessibility.captions"),
+                      body: error.message,
+                    }).show();
+                  }
+                }
+              },
+            },
+          ]
+        : []),
       { type: "separator" },
       {
         label: dictationVisible

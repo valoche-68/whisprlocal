@@ -2,21 +2,29 @@ import { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } fro
 import { useRegistryVersion } from "../hooks/useRegistryVersion";
 import { isAwaitingCatalog } from "../models/modelLifecycle.js";
 import { getRegistryData } from "../models/registryData.js";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
+import { useShallow } from "zustand/react/shallow";
 import { Button } from "./ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
-import { Download, Trash2, Cloud, Lock, X, Zap, Check, CircleAlert } from "./icons";
+import { Download, Trash2, Cloud, Lock, X, Zap, Check, CircleAlert, Upload } from "./icons";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { LocalModelPolicyNotice } from "./ui/LocalModelPolicyNotice";
 import { ProviderTabs } from "./ui/ProviderTabs";
 import ModelCardList from "./ui/ModelCardList";
 import { DownloadProgressBar } from "./ui/DownloadProgressBar";
 import { ConfirmDialog } from "./ui/dialog";
+import HuggingFaceWhisperBrowser from "./HuggingFaceWhisperBrowser";
 import { useDialogs } from "../hooks/useDialogs";
-import { useModelDownload, type DownloadProgress } from "../hooks/useModelDownload";
+import {
+  LOCAL_MODELS_CHANGED_EVENT,
+  useModelDownload,
+  type DownloadProgress,
+} from "../hooks/useModelDownload";
 import {
   getDictationTranscriptionProviders,
   getTranscriptionProviders,
+  getUploadTranscriptionProviders,
   getMeetingStreamingTranscriptionProviders,
   TranscriptionProviderData,
   WHISPER_MODEL_INFO,
@@ -28,25 +36,35 @@ import {
   type ColorScheme,
   type ModelPickerStyles,
 } from "../utils/modelPickerStyles";
-import { useSettingsStore } from "../stores/settingsStore";
+import {
+  selectPolicyEffectiveSettings,
+  selectResolvedMeetingTranscription,
+  selectResolvedUploadTranscription,
+  useSettingsStore,
+} from "../stores/settingsStore";
 import {
   filterByokProviderOptionsByPolicy,
   isProviderAllowedByPolicy,
   isLocalModelAllowedByPolicy,
+  LOCAL_MODEL_REFUSAL_MESSAGE_KEYS,
   localModelRowRefusal,
   reconcileCloudProviderSelection,
   shouldPersistProviderFallback,
   type TranscriptionPolicyContext,
 } from "../stores/policyRules";
 import { usePolicyStore } from "../stores/policyStore";
-import { usePolicySnapshot } from "../hooks/usePolicy";
+import { isByokTranscriptionModelAllowed } from "../services/managedTranscription";
+import {
+  useAssemblyAiDictationCleanup,
+  useByokTranscriptionModelAllowed,
+  usePolicySnapshot,
+} from "../hooks/usePolicy";
 import {
   LOCAL_ASR_ORGANIZATIONS,
   getASRModelOrganization,
   getSelectedASROrganization,
   usesParakeetManager,
 } from "../helpers/localASROrganization";
-import { STREAMING_ONLY_PROVIDERS } from "../helpers/transcriptionRoute";
 import { getRemoteProviderIcon } from "../utils/providerIcons";
 import { createExternalLinkHandler } from "../utils/externalLinks";
 import { API_ENDPOINTS, normalizeBaseUrl } from "../config/constants";
@@ -65,12 +83,63 @@ import {
 import { getCachedPlatform } from "../utils/platform";
 import { pickWhisperGpuBackend } from "../utils/whisperGpuPack";
 import logger from "../utils/logger";
-import type { ParakeetCheckResult } from "../types/electron";
+import type { ParakeetCheckResult, WhisperModelImportResult } from "../types/electron";
 
 interface LocalModel {
   model: string;
   size_mb?: number;
   downloaded?: boolean;
+}
+
+function getWhisperImportErrorMessage(t: TFunction, result: WhisperModelImportResult): string {
+  const policyKey = (LOCAL_MODEL_REFUSAL_MESSAGE_KEYS as Record<string, string>)[result.code ?? ""];
+  if (policyKey) return t(policyKey);
+  switch (result.code) {
+    case "GGUF_UNSUPPORTED":
+      return t("transcription.whisperImport.errors.ggufUnsupported", {
+        defaultValue:
+          "GGUF models are not supported by Whisper. Choose a whisper.cpp GGML (.bin) model here, or import GGUF models in local LLM / translation settings.",
+      });
+    case "ALREADY_INSTALLED":
+      return t("transcription.whisperImport.errors.alreadyInstalled", {
+        defaultValue:
+          "This Whisper model size is already installed. Delete it first to import another file.",
+      });
+    case "INVALID_MODEL":
+      return t("transcription.whisperImport.errors.invalidModel", {
+        defaultValue:
+          "This file is not a valid whisper.cpp GGML (.bin) model. GGUF and other formats are not supported here.",
+      });
+    case "SIZE_MISMATCH":
+      return t("transcription.whisperImport.errors.sizeMismatchDetected", {
+        defaultValue: "This file's size does not match the Whisper model it claims to be.",
+      });
+    case "UNKNOWN_WHISPER_SIZE":
+      return t("transcription.whisperImport.errors.unrecognized", {
+        defaultValue:
+          "Could not recognise this file as a supported Whisper model. Choose an original whisper.cpp GGML (.bin) model file.",
+      });
+    case "UNSUPPORTED_WHISPER_VARIANT":
+      return result.reason === "english-only"
+        ? t("transcription.whisperImport.errors.englishOnly", {
+            defaultValue:
+              "English-only (.en) Whisper models are not supported. Choose a multilingual model.",
+          })
+        : t("transcription.whisperImport.errors.unsupportedVariant", {
+            defaultValue:
+              "This Whisper model is not one of the supported sizes (Tiny, Base, Small, Medium, Large v3, Turbo, or their Q5 versions).",
+          });
+    case "DOWNLOAD_IN_PROGRESS":
+    case "IMPORT_IN_PROGRESS":
+      return t("transcription.whisperImport.errors.inProgress", {
+        defaultValue: "A download or import for this Whisper model is already in progress.",
+      });
+    default:
+      return t("transcription.whisperImport.errors.generic", {
+        error: result.error || t("hooks.modelDownload.errors.unknown"),
+        defaultValue: "Could not import Whisper model: {{error}}",
+      });
+  }
 }
 
 interface LocalModelCardProps {
@@ -288,9 +357,27 @@ const CLOUD_PROVIDER_TABS = [
   { id: "tinfoil", name: "Tinfoil" },
   { id: "deepgram", name: "Deepgram" },
   { id: "assemblyai", name: "AssemblyAI" },
+  { id: "elevenlabs", name: "ElevenLabs" },
   { id: "openrouter", name: "OpenRouter" },
   { id: "custom", name: "Custom" },
 ];
+
+const providerName = (id: string): string | undefined =>
+  CLOUD_PROVIDER_TABS.find((tab) => tab.id === id)?.name;
+
+// Only a model pick saves a browsed tab (on Custom, the first character of its
+// model name), so until then the line under it says which provider still runs.
+function browsedTabHint(t: TFunction, browsedId: string, inUseId: string): string | undefined {
+  if (browsedId === "custom") {
+    const current = providerName(inUseId);
+    return current ? t("transcription.browsedCustomHint", { current }) : undefined;
+  }
+  const provider = providerName(browsedId);
+  if (!provider) return undefined;
+  if (inUseId === "custom") return t("transcription.customInUseHint", { provider });
+  const current = providerName(inUseId);
+  return current ? t("transcription.browsedProviderHint", { current, provider }) : undefined;
+}
 
 interface ProviderCredentialField {
   key:
@@ -306,6 +393,7 @@ interface ProviderCredentialField {
     | "tinfoilApiKey"
     | "deepgramApiKey"
     | "assemblyaiApiKey"
+    | "elevenlabsApiKey"
     | "openrouterApiKey";
   input: "secret" | "text" | "select";
   labelKey?: string;
@@ -370,6 +458,10 @@ const PROVIDER_CREDENTIALS: Record<
   assemblyai: {
     consoleUrl: "https://www.assemblyai.com/dashboard/api-keys",
     fields: [{ key: "assemblyaiApiKey", input: "secret" }],
+  },
+  elevenlabs: {
+    consoleUrl: "https://elevenlabs.io/app/settings/api-keys",
+    fields: [{ key: "elevenlabsApiKey", input: "secret" }],
   },
   openrouter: {
     consoleUrl: "https://openrouter.ai/keys",
@@ -511,6 +603,8 @@ export default function TranscriptionModelPicker({
   const setDeepgramApiKey = useSettingsStore((s) => s.setDeepgramApiKey);
   const assemblyaiApiKey = useSettingsStore((s) => s.assemblyaiApiKey);
   const setAssemblyaiApiKey = useSettingsStore((s) => s.setAssemblyaiApiKey);
+  const elevenlabsApiKey = useSettingsStore((s) => s.elevenlabsApiKey);
+  const setElevenlabsApiKey = useSettingsStore((s) => s.setElevenlabsApiKey);
   const openrouterApiKey = useSettingsStore((s) => s.openrouterApiKey);
   const setOpenrouterApiKey = useSettingsStore((s) => s.setOpenrouterApiKey);
   const customTranscriptionApiKey = useSettingsStore((s) => s.customTranscriptionApiKey);
@@ -552,6 +646,11 @@ export default function TranscriptionModelPicker({
   // Live truth from the running server; "active" is never inferred from a download
   const [gpuActive, setGpuActive] = useState(false);
   const gpuBackendName = gpuBackend === "cuda" ? "CUDA" : "Vulkan";
+  const [isImportingWhisper, setIsImportingWhisper] = useState(false);
+  const [whisperImportFeedback, setWhisperImportFeedback] = useState<{
+    kind: "success" | "error";
+    message: string;
+  } | null>(null);
 
   useEffect(() => {
     const organization = getSelectedASROrganization(selectedLocalProvider, selectedLocalModel);
@@ -621,21 +720,20 @@ export default function TranscriptionModelPicker({
   const colorScheme: ColorScheme = variant === "settings" ? "purple" : "blue";
   const styles = useMemo(() => MODEL_PICKER_COLORS[colorScheme], [colorScheme]);
   const policyState = usePolicySnapshot();
+  const assemblyAiCleanup = useAssemblyAiDictationCleanup();
+  const cleanupEnabled = useSettingsStore((state) => state.useCleanupModel);
+  const modelAllowed = useByokTranscriptionModelAllowed(policyState);
   const providerAllowed = useCallback(
     (providerId: string) => isProviderAllowedByPolicy(policyState, "transcription", providerId),
     [policyState]
   );
   // streamingOnly is Note Recording's picker, so it offers the streaming
   // providers note recording can actually run — not every streaming provider.
-  // Upload is always http-batch, and the realtime-only providers have no batch
-  // route at all (transcriptionRoute fails them closed), so they are hidden there.
-  // Upload is also the only screen that offers upload-only models.
+  // Upload is the only screen that offers upload-only models.
   const availableCloudProviders = useMemo(() => {
     if (streamingOnly) return getMeetingStreamingTranscriptionProviders();
     if (transcriptionContext !== "upload") return getDictationTranscriptionProviders();
-    return getTranscriptionProviders().filter(
-      (provider) => !STREAMING_ONLY_PROVIDERS.has(provider.id)
-    );
+    return getUploadTranscriptionProviders();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the catalog changes in place; its version is the signal
   }, [streamingOnly, transcriptionContext, registryVersion]);
   const cloudProviders = useMemo(
@@ -736,6 +834,25 @@ export default function TranscriptionModelPicker({
     return queuedLoad;
   }, [validateAndSelectModel]);
 
+  // Refreshes the Whisper inventory without altering the active model selection
+  // (used after importing a model or when another panel changes disk state).
+  const refreshLocalModels = useCallback(() => {
+    const load = async () => {
+      try {
+        const result = await window.electronAPI?.listWhisperModels();
+        if (result?.success) {
+          setLocalModels(result.models);
+        }
+      } catch (error) {
+        logger.error("Failed to refresh models", { error }, "models");
+      }
+    };
+
+    const queuedLoad = localModelsLoadQueueRef.current.then(load);
+    localModelsLoadQueueRef.current = queuedLoad;
+    return queuedLoad;
+  }, []);
+
   const loadParakeetModels = useCallback(() => {
     const load = async () => {
       try {
@@ -753,6 +870,31 @@ export default function TranscriptionModelPicker({
     parakeetModelsLoadQueueRef.current = queuedLoad;
     return queuedLoad;
   }, []);
+
+  // What runs for this tab: a blank Note Recording or Upload provider runs on the dictation
+  // one, and a managed policy runs an allowed provider in place of one it refuses.
+  const cloudSelectionInUse = useSettingsStore(
+    useShallow((settings) => {
+      const effective = selectPolicyEffectiveSettings(settings, policyState);
+      const resolved =
+        transcriptionContext === "meeting"
+          ? selectResolvedMeetingTranscription(effective)
+          : transcriptionContext === "upload"
+            ? selectResolvedUploadTranscription(effective)
+            : effective;
+      return {
+        provider: resolved.cloudTranscriptionProvider,
+        model: resolved.cloudTranscriptionModel,
+      };
+    })
+  );
+  const providerInUse = cloudSelectionInUse.provider;
+  // A blank Note Recording or Upload provider is no choice of its own: the tab shows what runs.
+  const inheritsCloudSelection = !selectedCloudProvider && transcriptionContext !== "dictation";
+  const committedCloudProvider = inheritsCloudSelection ? providerInUse : selectedCloudProvider;
+  const committedCloudModel = inheritsCloudSelection
+    ? cloudSelectionInUse.model
+    : selectedCloudModel;
 
   const effectiveCloudSelection = useMemo(() => {
     // Every provider's URL counts as known, including policy-blocked ones and
@@ -775,37 +917,57 @@ export default function TranscriptionModelPicker({
     // known model this scope filters out is still reconciled.
     if (
       !browsedCloudProvider &&
-      cloudProviders.some((provider) => provider.id === selectedCloudProvider) &&
-      isAwaitingCatalog("transcriptionProviders", selectedCloudModel)
+      cloudProviders.some((provider) => provider.id === committedCloudProvider) &&
+      isAwaitingCatalog("transcriptionProviders", committedCloudModel)
     ) {
-      return { provider: selectedCloudProvider, model: selectedCloudModel };
+      return { provider: committedCloudProvider, model: committedCloudModel };
     }
     return (
       reconcileCloudProviderSelection({
-        selectedProvider: browsedCloudProvider ?? selectedCloudProvider,
-        selectedModel: selectedCloudModel,
+        selectedProvider: browsedCloudProvider ?? committedCloudProvider,
+        selectedModel: committedCloudModel,
         allowedProviders: cloudProviders,
         customAllowed: !streamingOnly && providerAllowed("custom"),
         hasCustomUrl,
       }) ?? {
-        provider: browsedCloudProvider ?? selectedCloudProvider,
-        model: selectedCloudModel,
+        provider: browsedCloudProvider ?? committedCloudProvider,
+        model: committedCloudModel,
       }
     );
   }, [
     cloudProviders,
     cloudTranscriptionBaseUrl,
     browsedCloudProvider,
-    selectedCloudProvider,
-    selectedCloudModel,
+    committedCloudProvider,
+    committedCloudModel,
     providerAllowed,
     streamingOnly,
   ]);
   const displayedCloudProvider = effectiveCloudSelection.provider;
   const displayedCloudModel = effectiveCloudSelection.model;
+  // A tab that is only being browsed, or stands in for a provider this tab can't use, has
+  // no model of this panel's: the key alone is checked.
+  const panelModel = committedCloudProvider === displayedCloudProvider ? displayedCloudModel : "";
+
+  // Only dictation saves its corrected pair. Settings mounts the Note Recording and Upload
+  // pickers beside it, so a correction there rewrote a tab nobody opened (#3100): a blank
+  // provider there runs on dictation's, and one the tab can't use is named, not replaced.
+  const savesCorrectedSelection = transcriptionContext === "dictation";
+  const unavailableProvider =
+    !savesCorrectedSelection &&
+    !browsedCloudProvider &&
+    committedCloudProvider &&
+    committedCloudProvider !== displayedCloudProvider
+      ? committedCloudProvider === "custom"
+        ? t("transcription.customProvider")
+        : committedCloudProvider === "openwhispr"
+          ? t("settingsPage.transcription.modes.openwhispr")
+          : (providerName(committedCloudProvider) ?? committedCloudProvider)
+      : undefined;
 
   useEffect(() => {
     if (
+      !savesCorrectedSelection ||
       effectiveLocal ||
       browsedCloudProvider ||
       !shouldPersistProviderFallback(policyState, isSignedIn) ||
@@ -828,6 +990,7 @@ export default function TranscriptionModelPicker({
     onCloudModelSelect,
     onCloudProviderSelect,
     policyState,
+    savesCorrectedSelection,
     selectedCloudModel,
     selectedCloudProvider,
   ]);
@@ -896,9 +1059,83 @@ export default function TranscriptionModelPicker({
       loadLocalModels();
       loadParakeetModels();
     };
+    const handleLocalModelsChanged = () => {
+      if (hasLoadedRef.current) {
+        void refreshLocalModels();
+      }
+      if (hasLoadedParakeetRef.current) {
+        void loadParakeetModels();
+      }
+    };
     window.addEventListener("openwhispr-models-cleared", handleModelsCleared);
-    return () => window.removeEventListener("openwhispr-models-cleared", handleModelsCleared);
-  }, [loadLocalModels, loadParakeetModels]);
+    window.addEventListener(LOCAL_MODELS_CHANGED_EVENT, handleLocalModelsChanged);
+    return () => {
+      window.removeEventListener("openwhispr-models-cleared", handleModelsCleared);
+      window.removeEventListener(LOCAL_MODELS_CHANGED_EVENT, handleLocalModelsChanged);
+    };
+  }, [loadLocalModels, refreshLocalModels, loadParakeetModels]);
+
+  const downloadedWhisperIds = useMemo(
+    () => new Set(localModels.filter((m) => m.downloaded).map((m) => m.model)),
+    [localModels]
+  );
+
+  // Import has no size picker: main reads the file's GGML header to find its slot.
+  // The section shows while policy allows at least one Whisper model and one is missing.
+  const canImportWhisper = useMemo(
+    () =>
+      Object.keys(WHISPER_MODEL_INFO).some(
+        (modelId) =>
+          isLocalModelAllowedByPolicy(policyState, "transcription", modelId) &&
+          !downloadedWhisperIds.has(modelId)
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the catalog mutates in place; its version is the signal
+    [downloadedWhisperIds, policyState, registryVersion]
+  );
+
+  const handleImportWhisperModel = useCallback(async () => {
+    if (isImportingWhisper) return;
+    const importApi = window.electronAPI?.importWhisperModel;
+    if (!importApi) return;
+
+    setIsImportingWhisper(true);
+    setWhisperImportFeedback(null);
+    try {
+      const result = await importApi();
+      if (!result || result.canceled) {
+        return;
+      }
+      if (result.success && result.model) {
+        await refreshLocalModels();
+        window.dispatchEvent(new Event(LOCAL_MODELS_CHANGED_EVENT));
+        const importedInfo = WHISPER_MODEL_INFO[result.model];
+        const modelLabel = importedInfo?.name || result.model;
+        const fileName = result.fileName || importedInfo?.fileName || result.model;
+        setWhisperImportFeedback({
+          kind: "success",
+          message: t("transcription.whisperImport.success", {
+            model: modelLabel,
+            fileName,
+            defaultValue:
+              "Imported {{model}} ({{fileName}}). Your current selection was kept — click the model above to use it.",
+          }),
+        });
+        return;
+      }
+      setWhisperImportFeedback({
+        kind: "error",
+        message: getWhisperImportErrorMessage(t, result),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setWhisperImportFeedback({
+        kind: "error",
+        message: getWhisperImportErrorMessage(t, { success: false, error: message }),
+      });
+    } finally {
+      setIsImportingWhisper(false);
+    }
+  }, [isImportingWhisper, refreshLocalModels, t]);
 
   const readGpuStatus = useCallback(async () => {
     try {
@@ -1113,6 +1350,11 @@ export default function TranscriptionModelPicker({
 
   const handleCloudModelSelect = useCallback(
     (modelId: string) => {
+      if (
+        displayedCloudProvider !== "custom" &&
+        !isByokTranscriptionModelAllowed(displayedCloudProvider, modelId)
+      )
+        return;
       if (displayedCloudProvider !== selectedCloudProvider) {
         switchCloudTranscriptionProvider(transcriptionContext, displayedCloudProvider);
       }
@@ -1232,6 +1474,7 @@ export default function TranscriptionModelPicker({
     tinfoilApiKey: keyDraft.value("tinfoilApiKey", tinfoilApiKey),
     deepgramApiKey: keyDraft.value("deepgramApiKey", deepgramApiKey),
     assemblyaiApiKey: keyDraft.value("assemblyaiApiKey", assemblyaiApiKey),
+    elevenlabsApiKey: keyDraft.value("elevenlabsApiKey", elevenlabsApiKey),
     openrouterApiKey: keyDraft.value("openrouterApiKey", openrouterApiKey),
   };
   const customKey = keyDraft.value("customTranscriptionApiKey", customTranscriptionApiKey);
@@ -1248,14 +1491,17 @@ export default function TranscriptionModelPicker({
     tinfoilApiKey: setTinfoilApiKey,
     deepgramApiKey: setDeepgramApiKey,
     assemblyaiApiKey: setAssemblyaiApiKey,
+    elevenlabsApiKey: setElevenlabsApiKey,
     openrouterApiKey: setOpenrouterApiKey,
   };
 
   const endpointHold = useFocusHold();
   const editing = useFocusHold();
   const visible = usePanelVisible();
-  // A tab that is only being browsed has no model of this panel's: the key alone is checked.
-  const panelModel = selectedCloudProvider === displayedCloudProvider ? displayedCloudModel : "";
+  const browsedHint =
+    browsedCloudProvider && displayedCloudProvider !== providerInUse
+      ? browsedTabHint(t, displayedCloudProvider, providerInUse)
+      : undefined;
   const isCustom = displayedCloudProvider === "custom";
   const isCorti = displayedCloudProvider === "corti";
   const providerKey = credentialValues[providerCredentials.fields[0].key];
@@ -1355,25 +1601,27 @@ export default function TranscriptionModelPicker({
   const cloudModelOptions = useMemo(() => {
     if (!currentCloudProvider) return [];
     const providerIcon = getRemoteProviderIcon(displayedCloudProvider);
-    return currentCloudProvider.models.map((m) => {
-      // OpenRouter brokers other vendors' models, so the id's prefix
-      // ("openai/…", "google/…") names the model better than OpenRouter's own
-      // mark. Vendors we have no icon for keep it, rather than showing none.
-      const slash = displayedCloudProvider === "openrouter" ? m.id.indexOf("/") : -1;
-      const vendorIcon = slash > 0 ? getRemoteProviderIcon(m.id.slice(0, slash)) : null;
-      const { icon, invertInDark } = vendorIcon?.icon ? vendorIcon : providerIcon;
-      return {
-        value: m.id,
-        label: m.name,
-        description: m.descriptionKey
-          ? t(m.descriptionKey, { defaultValue: m.description })
-          : m.description,
-        icon,
-        invertInDark,
-        legacy: m.legacy,
-      };
-    });
-  }, [currentCloudProvider, displayedCloudProvider, t]);
+    return currentCloudProvider.models
+      .filter((model) => modelAllowed(displayedCloudProvider, model.id))
+      .map((m) => {
+        // OpenRouter brokers other vendors' models, so the id's prefix
+        // ("openai/…", "google/…") names the model better than OpenRouter's own
+        // mark. Vendors we have no icon for keep it, rather than showing none.
+        const slash = displayedCloudProvider === "openrouter" ? m.id.indexOf("/") : -1;
+        const vendorIcon = slash > 0 ? getRemoteProviderIcon(m.id.slice(0, slash)) : null;
+        const { icon, invertInDark } = vendorIcon?.icon ? vendorIcon : providerIcon;
+        return {
+          value: m.id,
+          label: m.name,
+          description: m.descriptionKey
+            ? t(m.descriptionKey, { defaultValue: m.description })
+            : m.description,
+          icon,
+          invertInDark,
+          legacy: m.legacy,
+        };
+      });
+  }, [currentCloudProvider, displayedCloudProvider, modelAllowed, t]);
 
   const progressDisplay = useMemo(() => {
     if (!effectiveLocal) return null;
@@ -1583,8 +1831,14 @@ export default function TranscriptionModelPicker({
             />
           )}
 
+          {unavailableProvider && (
+            <p role="status" className="text-xs text-muted-foreground">
+              {t("transcription.providerUnavailable", { provider: unavailableProvider })}
+            </p>
+          )}
+
           {providerAllowed(displayedCloudProvider) && (
-            <div>
+            <div className="space-y-2">
               {displayedCloudProvider === "custom" ? (
                 <div className="space-y-2" onFocus={editing.onFocus} onBlur={editing.onBlur}>
                   <div className="space-y-1.5">
@@ -1717,9 +1971,7 @@ export default function TranscriptionModelPicker({
                     </label>
                     <ModelCardList
                       models={cloudModelOptions}
-                      selectedModel={
-                        selectedCloudProvider === displayedCloudProvider ? displayedCloudModel : ""
-                      }
+                      selectedModel={panelModel}
                       onModelSelect={handleCloudModelSelect}
                       colorScheme="purple"
                     />
@@ -1735,9 +1987,27 @@ export default function TranscriptionModelPicker({
                         </a>
                       </p>
                     )}
+                    {displayedCloudProvider === "elevenlabs" &&
+                      transcriptionContext !== "upload" && (
+                        <p className="text-xs text-muted-foreground/70">
+                          {t("transcription.elevenlabs.keytermsNote")}
+                        </p>
+                      )}
                   </div>
                 </div>
               )}
+              {transcriptionContext === "dictation" &&
+                assemblyAiCleanup &&
+                displayedCloudProvider === "assemblyai" && (
+                  <p className="text-xs text-muted-foreground">
+                    {t(
+                      cleanupEnabled
+                        ? "settingsPage.aiModels.assemblyAiCleanup.pickerOn"
+                        : "settingsPage.aiModels.assemblyAiCleanup.pickerOff"
+                    )}
+                  </p>
+                )}
+              {browsedHint && <p className="text-xs text-muted-foreground">{browsedHint}</p>}
             </div>
           )}
         </>
@@ -1888,6 +2158,69 @@ export default function TranscriptionModelPicker({
             {internalLocalProvider === "whisper" && renderLocalModels()}
             {usesParakeetManager(internalLocalProvider) && renderParakeetModels()}
           </div>
+
+          {variant === "settings" &&
+            internalLocalProvider === "whisper" &&
+            canImportWhisper && (
+              <div
+                data-testid="whisper-ggml-import"
+                className="rounded-md border border-border bg-surface-1 p-2.5 space-y-2"
+              >
+                <div className="space-y-0.5">
+                  <p className="text-xs font-medium text-foreground">
+                    {t("transcription.whisperImport.title", {
+                      defaultValue: "Import a Whisper model",
+                    })}
+                  </p>
+                  <p className="text-xs leading-snug text-muted-foreground">
+                    {t("transcription.whisperImport.descriptionAuto", {
+                      defaultValue:
+                        "Choose a whisper.cpp GGML (.bin) file. The model is recognised from the file itself, whatever its name.",
+                    })}
+                  </p>
+                  <p className="text-xs leading-snug text-muted-foreground/80">
+                    {t("transcription.whisperImport.ggufNote", {
+                      defaultValue: t("transcription.whisperImport.errors.ggufUnsupported", {
+                        defaultValue:
+                          "Choose a whisper.cpp GGML (.bin) file for speech recognition. GGUF files are available for translation models.",
+                      }),
+                    })}
+                  </p>
+                </div>
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <Button
+                    type="button"
+                    data-testid="whisper-import-button"
+                    onClick={() => void handleImportWhisperModel()}
+                    disabled={isImportingWhisper}
+                    size="sm"
+                    variant="outline"
+                    className="h-8 shrink-0 px-3 text-xs"
+                  >
+                    <Upload size={12} className="me-1.5" />
+                    {isImportingWhisper
+                      ? t("transcription.whisperImport.importing", { defaultValue: "Importing…" })
+                      : t("transcription.whisperImport.button", {
+                          defaultValue: "Import .bin file",
+                        })}
+                  </Button>
+                </div>
+                {whisperImportFeedback && (
+                  <p
+                    role={whisperImportFeedback.kind === "error" ? "alert" : "status"}
+                    className={`text-xs leading-snug ${
+                      whisperImportFeedback.kind === "error" ? "text-destructive" : "text-success"
+                    }`}
+                  >
+                    {whisperImportFeedback.message}
+                  </p>
+                )}
+              </div>
+            )}
+
+          {variant === "settings" && (
+            <HuggingFaceWhisperBrowser onInstalled={() => void refreshLocalModels()} />
+          )}
         </>
       )}
 

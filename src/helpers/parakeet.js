@@ -62,10 +62,10 @@ function getValidModelNames() {
 }
 
 class ParakeetManager {
-  constructor() {
+  constructor(options) {
     this.currentDownloadProcess = null;
     this.isInitialized = false;
-    this.serverManager = new ParakeetServerManager();
+    this.serverManager = new ParakeetServerManager(options);
   }
 
   getModelsDir() {
@@ -812,6 +812,16 @@ class ParakeetManager {
 
     if (fs.existsSync(modelPath)) {
       try {
+        if (this.currentDownloadProcess?.model === modelName) {
+          throw new Error("Cancel the model download before deleting it");
+        }
+        const server = this.serverManager.wsServer;
+        if (server?.modelName === modelName || server?.starting?.modelName === modelName) {
+          if (server.startupPromise || server.activeTranscriptions?.size) {
+            throw new Error("Wait for the active transcription to finish before deleting this model");
+          }
+          await this.stopServer();
+        }
         const freedBytes = this._getModelWeightsSize(modelPath);
 
         fs.rmSync(modelPath, { recursive: true, force: true });

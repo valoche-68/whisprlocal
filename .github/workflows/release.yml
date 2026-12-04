@@ -21,6 +21,10 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-15 libx11-dev libxtst-dev libatspi2.0-dev libglib2.0-dev libpipewire-0.3-dev libfuse2 libgtk-3-0 libnss3 libasound2
       - run: |
           if [[ "$GITHUB_REF" == refs/heads/main ]]; then
             test ! -d .github/upstream-conflicts
@@ -31,10 +35,6 @@ jobs:
           npm run typecheck
           node scripts/whisprlocal/checks.cjs
           npm run test:local
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang-15 libx11-dev libxtst-dev libatspi2.0-dev libglib2.0-dev libpipewire-0.3-dev libfuse2 libgtk-3-0 libnss3 libasound2
       - name: Install QEMU for the packaged SQLite baseline check
         run: |
           qemu_dir="$RUNNER_TEMP/sqlite-qemu"

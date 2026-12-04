@@ -1,5 +1,6 @@
 import React, { Suspense, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { LiveCaptionOverlay } from "./components/LocalAccessibility";
 import App from "./App.jsx";
 import MeetingNotificationOverlay from "./components/MeetingNotificationOverlay.tsx";
 import { PermissionGuideOverlay } from "./components/onboarding/PermissionGuideOverlay";
@@ -7,6 +8,7 @@ import BackgroundModelDownloadTray from "./components/onboarding/BackgroundModel
 import { useControlPanelWindowDrag } from "./hooks/useControlPanelWindowDrag";
 import { useTheme } from "./hooks/useTheme";
 import { usePolicyStore } from "./stores/policyStore";
+import { useSettingsStore } from "./stores/settingsStore";
 import { isAgentWindow, isControlPanelWindow } from "./utils/windowContext.ts";
 
 const ControlPanel = React.lazy(() => import("./components/ControlPanel.tsx"));
@@ -25,6 +27,7 @@ export default function AppRouter() {
   }, []);
 
   const params = new URLSearchParams(window.location.search);
+  if (params.get("live-captions") === "true") return <LiveCaptionOverlay />;
   if (params.get("permission-guide") === "true") return <PermissionGuideOverlay />;
   if (params.get("meeting-notification") === "true") return <MeetingNotificationOverlay />;
 
@@ -45,6 +48,13 @@ function MainApp() {
   const [onboardingCompleted, setOnboardingCompleted] = useState(hasCompletedOnboarding);
   const [initialSettingsSection, setInitialSettingsSection] = useState(undefined);
   useControlPanelWindowDrag(isControlPanel);
+
+  useEffect(() => {
+    const { noteFilesEnabled, noteFilesPath } = useSettingsStore.getState();
+    void window.electronAPI?.noteFilesSetEnabled?.(noteFilesEnabled, noteFilesPath || undefined, {
+      startup: true,
+    });
+  }, []);
 
   useEffect(() => {
     const onStorage = (event) => {

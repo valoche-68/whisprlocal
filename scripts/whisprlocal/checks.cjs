@@ -21,7 +21,20 @@ files.push(
   "test/components/setupEligibility.test.js",
   "test/components/localIntegrations.test.js",
   "test/components/toneStyleSection.test.js",
-  "test/components/localDictationAgentSettings.test.js"
+  "test/components/localDictationAgentSettings.test.js",
+  "test/helpers/huggingFaceWhisperHub.test.js",
+  "test/helpers/huggingFacePagingIpc.test.js",
+  "test/helpers/localGgufModels.test.js",
+  "test/helpers/localModelPolicyGate.test.js",
+  "test/helpers/modelManagerBridgeDownloadStatus.test.js",
+  "test/helpers/trayQuickActions.test.js",
+  "test/components/localAccessibilityModels.test.js",
+  "test/components/huggingFaceWhisperBrowser.test.js",
+  "test/components/localModelPickerImported.test.js",
+  "test/components/whisperModelImportPicker.test.js",
+  "test/components/notesOnboardingLocal.test.js",
+  "test/components/backgroundModelDownloadTray.test.js",
+  "test/components/localOffInstalledModels.test.js"
 );
 const os = require("node:os");
 const path = require("node:path");

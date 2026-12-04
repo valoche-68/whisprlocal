@@ -12,6 +12,7 @@ import { Button } from "./ui/button";
 import { CircleAlert, Cloud, Lock, Zap } from "./icons";
 import ModelCardList from "./ui/ModelCardList";
 import LocalModelPicker, { type LocalProvider } from "./LocalModelPicker";
+import { IMPORTED_LOCAL_PROVIDER_ID, isImportedLocalModelId } from "../models/importedLocalModel";
 import { ProviderTabs, type ProviderTabItem } from "./ui/ProviderTabs";
 import OpenAICompatiblePanel from "./OpenAICompatiblePanel";
 import { API_ENDPOINTS } from "../config/constants";
@@ -548,7 +549,10 @@ export default function ReasoningModelSelector({
   // Keyed by provider IDs, not the list, so a catalog update doesn't reset browsing.
   const localProviderIds = localProviders.map((p) => p.id).join("\n");
   useEffect(() => {
-    if (localProviderIds.split("\n").includes(localReasoningProvider)) {
+    if (
+      localReasoningProvider === IMPORTED_LOCAL_PROVIDER_ID ||
+      localProviderIds.split("\n").includes(localReasoningProvider)
+    ) {
       setSelectedMode("local");
       setSelectedLocalProvider(localReasoningProvider);
     } else if (CLOUD_PROVIDER_IDS.includes(localReasoningProvider)) {
@@ -575,7 +579,9 @@ export default function ReasoningModelSelector({
     }
     const provider =
       effectiveMode === "local"
-        ? (modelRegistry.getModel(modelId)?.provider.id ?? selectedLocalProvider)
+        ? isImportedLocalModelId(modelId)
+          ? IMPORTED_LOCAL_PROVIDER_ID
+          : (modelRegistry.getModel(modelId)?.provider.id ?? selectedLocalProvider)
         : displayedCloudProvider;
     setLocalReasoningProvider(provider);
     setReasoningModel(modelId);

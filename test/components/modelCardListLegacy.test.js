@@ -121,3 +121,13 @@ test("a legacy card is marked, can't be picked, and offers no download", async (
   current.props.onClick();
   assert.deepEqual(selected, ["current"]);
 });
+
+test("the selected local model is active only when it is on disk", async (t) => {
+  const { ModelCard, render } = await loadModelCardList(t);
+  const props = { isSelected: true, onSelect: () => {}, onDownload: () => {} };
+  const missing = await render(ModelCard, { ...props, model: { ...CURRENT, isDownloaded: false } });
+  const ready = await render(ModelCard, { ...props, model: { ...CURRENT, isDownloaded: true } });
+  const active = (node) => node.props?.children === "common.active";
+  assert.equal(findElement(missing, active), null);
+  assert.ok(findElement(ready, active));
+});

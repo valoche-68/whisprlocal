@@ -86,8 +86,11 @@ function encodeValue(entry) {
  * @param entries {Array<{key: string, type: number, value?: any,
  *                        elementType?: number, values?: any[]}>}
  */
-function buildGguf(entries, { version = 3, magic = GGUF_MAGIC, kvCount = null } = {}) {
-  const parts = [u32(magic), u32(version), u64(0) /* tensor_count */];
+function buildGguf(
+  entries,
+  { version = 3, magic = GGUF_MAGIC, kvCount = null, tensorCount = 0 } = {}
+) {
+  const parts = [u32(magic), u32(version), u64(tensorCount)];
   parts.push(u64(kvCount === null ? entries.length : kvCount));
   for (const entry of entries) {
     parts.push(ggufString(entry.key), u32(entry.type), encodeValue(entry));

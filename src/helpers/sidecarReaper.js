@@ -4,8 +4,11 @@ const sidecarPidFile = require("./sidecarPidFile");
 
 const EXPECTED_BINARY_FRAGMENTS = {
   parakeet: ["sherpa-onnx-ws-", "sherpa-onnx-online-ws-"],
+  "accessibility-parakeet": ["sherpa-onnx-ws-", "sherpa-onnx-online-ws-"],
   whisper: ["whisper-server"],
+  "accessibility-whisper": ["whisper-server"],
   llama: ["llama-server"],
+  "accessibility-llama": ["llama-server"],
   qdrant: ["qdrant"],
   diarization: ["sherpa-onnx-diarize"],
 };

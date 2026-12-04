@@ -242,6 +242,20 @@ class SelectionManager {
     return (result.success && result.stdout.trim()) || null;
   }
 
+  async readLinuxSelectionOnly() {
+    const binary = this.clipboardManager.resolveLinuxFastPasteBinary();
+    const result = await this._readLinuxAtspiSelection(binary);
+    if (result.status === "selected") return result.text;
+    // PRIMARY selection can also work in terminals and applications without AT-SPI.
+    // Never synthesize Ctrl+C or replace the user's normal clipboard.
+    const isWayland = this.clipboardManager._isWayland?.();
+    const [binaryName, args] = isWayland
+      ? ["wl-paste", ["--primary", "--no-newline", "--type", "text"]]
+      : ["xclip", ["-selection", "primary", "-out"]];
+    const primary = await runFile(binaryName, args, { timeout: COPY_TIMEOUT_MS });
+    return primary.success ? primary.stdout : "";
+  }
+
   async captureSelectedText(options = {}) {
     // The caller knows whether a caret capture could ever be used (auto-paste
     // on); without it the probe's binary spawn would be pure waste.

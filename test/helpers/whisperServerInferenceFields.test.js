@@ -118,6 +118,22 @@ test("skipDecoderThresholds omits the raised fields so the server keeps its defa
   assert.equal(fieldValue(body, "response_format"), "json");
 });
 
+test("local captions can request the detected language without token timings", async (t) => {
+  const { server, port, getBody } = await startCapturingServer();
+  t.after(() => server.close());
+
+  const manager = createManager(port);
+  await manager.transcribe(Buffer.from("audio"), { language: "auto", includeLanguage: true });
+  assert.equal(fieldValue(getBody(), "response_format"), "verbose_json");
+  assert.equal(fieldValue(getBody(), "token_timestamps"), "false");
+  assert.equal(fieldValue(getBody(), "no_language_probabilities"), "true");
+
+  manager.isRemote = true;
+  await manager.transcribe(Buffer.from("audio"), { language: "auto", includeLanguage: true });
+  assert.equal(fieldValue(getBody(), "response_format"), "json");
+  assert.equal(fieldValue(getBody(), "token_timestamps"), null);
+});
+
 test("transcribeLocalWhisper plumbs skipDecoderThresholds to the server request (meeting chunks)", async () => {
   const manager = new WhisperManager();
   const captured = [];
@@ -125,7 +141,7 @@ test("transcribeLocalWhisper plumbs skipDecoderThresholds to the server request 
   manager.serverManager.start = async () => {};
   manager.serverManager.transcribe = async (_buffer, options) => {
     captured.push(options);
-    return { text: "ok" };
+    return { text: "ok", language: "en" };
   };
   manager.getModelPath = () => __filename;
 
@@ -136,6 +152,14 @@ test("transcribeLocalWhisper plumbs skipDecoderThresholds to the server request 
   assert.equal(captured[0].skipDecoderThresholds, true);
 
   // Every caller that does not opt out (dictation, note uploads) keeps the raised fields.
-  await manager.transcribeLocalWhisper(Buffer.from("audio"), { model: "base" });
+  const ordinary = await manager.transcribeLocalWhisper(Buffer.from("audio"), { model: "base" });
   assert.equal(captured[1].skipDecoderThresholds, false);
+  assert.equal(ordinary.language, undefined);
+  const captions = await manager.transcribeLocalWhisper(Buffer.from("audio"), {
+    model: "base",
+    language: "auto",
+    includeLanguage: true,
+  });
+  assert.equal(captured[2].includeLanguage, true);
+  assert.equal(captions.language, "en");
 });

@@ -155,6 +155,13 @@ function getGpuSignature(options = {}) {
   return `gpu:vulkan:${Number.isInteger(deviceIndex) && deviceIndex >= 0 ? deviceIndex : "default"}`;
 }
 
+// What "this GPU worked before" means for a fallback's `proven` flag: the same
+// backend, device and model. A bigger model can run out of VRAM, and another
+// card can be below the CUDA build's kernel floor, where this one worked.
+function getGpuProofKey(gpuSignature, modelPath) {
+  return `${gpuSignature}|${process.env.TRANSCRIPTION_GPU_UUID || ""}|${modelPath}`;
+}
+
 function parseWhisperGpuBackend(output) {
   const match = String(output || "").match(
     /whisper_backend_init_gpu: using (CUDA|Vulkan)\d+ backend/i
@@ -297,8 +304,9 @@ function shouldRetryAfterServerReplaced({
 }
 
 class WhisperServerManager extends EventEmitter {
-  constructor() {
+  constructor({ sidecarName = "whisper" } = {}) {
     super();
+    this.sidecarName = sidecarName;
     this.process = null;
     this.hostname = "127.0.0.1";
     this.port = null;
@@ -335,6 +343,25 @@ class WhisperServerManager extends EventEmitter {
     // Output and exit of the last spawned server, read when a GPU server that
     // started fine dies mid-transcription (_fallbackAndRetry). See #1736.
     this._lastProcessInfo = null;
+    // GPU setups (getGpuProofKey) that started, and that completed a
+    // transcription, since launch. A later failure at the same stage is passing
+    // (sleep, a driver reset), not a GPU that can never work, so the fallback
+    // events report it as `proven`. The stages are kept apart because a CUDA
+    // build below the card's kernel floor starts fine and only crashes at its
+    // first inference. See #2265.
+    this.gpuProofKey = null;
+    this.startedGpuKeys = new Set();
+    this.transcribedGpuKeys = new Set();
+  }
+
+  // A re-downloaded or removed pack is a different binary: what the old one
+  // proved no longer counts.
+  forgetGpuProofs(backend) {
+    for (const keys of [this.startedGpuKeys, this.transcribedGpuKeys]) {
+      for (const key of keys) {
+        if (key.startsWith(`gpu:${backend}`)) keys.delete(key);
+      }
+    }
   }
 
   getFFmpegPath() {
@@ -552,6 +579,8 @@ class WhisperServerManager extends EventEmitter {
     // signature and survive start()'s no-op guard on the next dictation. See #766.
     this.lastStartOptions = { ...options };
     delete this.lastStartOptions.policyMemoryOnly;
+    // Belongs to this one fallback: a later start judges its GPU afresh
+    delete this.lastStartOptions.cascadeProven;
 
     const threadResolution = resolveWhisperThreads(options);
     const nextThreadSignature = getThreadSignature(threadResolution);
@@ -602,7 +631,11 @@ class WhisperServerManager extends EventEmitter {
     if (!serverBinary) throw new Error("whisper-server binary not found");
     if (!fs.existsSync(modelPath)) throw new Error(`Model file not found: ${modelPath}`);
 
-    this.port = await this.findAvailablePort();
+    const port = await this.findAvailablePort();
+    if (this._stopRequested) {
+      throw Object.assign(new Error("whisper-server startup interrupted by stop"), { isStopped: true });
+    }
+    this.port = port;
     this.modelPath = modelPath;
     this.useCuda = usingCuda;
     this.useVulkan = usingVulkan;
@@ -621,6 +654,9 @@ class WhisperServerManager extends EventEmitter {
       useVulkan: usingVulkan,
       vulkanDeviceIndex: vulkanDeviceIndex ?? -1,
     });
+    const gpuProofKey =
+      usingCuda || usingVulkan ? getGpuProofKey(this.gpuSignature, modelPath) : null;
+    this.gpuProofKey = gpuProofKey;
 
     // Check for FFmpeg first - only use --convert flag if FFmpeg is available
     const ffmpegPath = this.getFFmpegPath();
@@ -688,7 +724,7 @@ class WhisperServerManager extends EventEmitter {
       cwd: serverBinaryDir,
       detached: process.platform !== "win32",
     });
-    sidecarPidFile.write("whisper", this.process.pid);
+    sidecarPidFile.write(this.sidecarName, this.process.pid);
 
     let stderrBuffer = "";
     let exitCode = null;
@@ -718,7 +754,7 @@ class WhisperServerManager extends EventEmitter {
       this.process = null;
       this.activeGpuBackend = null;
       this.stopHealthCheck();
-      sidecarPidFile.clear("whisper");
+      sidecarPidFile.clear(this.sidecarName);
     });
 
     const startupTimeoutMs = usingVulkan ? VULKAN_STARTUP_TIMEOUT_MS : STARTUP_TIMEOUT_MS;
@@ -743,7 +779,10 @@ class WhisperServerManager extends EventEmitter {
       this.activeGpuBackend = activeBackend;
     } catch (err) {
       // An intentional stop() during startup is not a GPU/thread failure
-      if (err.isStopped) throw err;
+      if (err.isStopped) {
+        if (this.process) await this.stop();
+        throw err;
+      }
       if (usingCuda || usingVulkan) {
         // A GPU server can exit early, die during model load, hang, or come up
         // without its GPU. stop() reaps it before trying the next available
@@ -763,11 +802,18 @@ class WhisperServerManager extends EventEmitter {
             : `${backend} whisper-server failed, falling back to CPU`,
           { error: err.message, exitCode, reason }
         );
-        if (fallbackToVulkan) this.emit("cuda-fallback", { reason, fallbackBackend: "vulkan" });
+        const proven = this.startedGpuKeys.has(gpuProofKey) || options.cascadeProven === true;
+        if (fallbackToVulkan) {
+          this.emit("cuda-fallback", { reason, fallbackBackend: "vulkan", proven });
+        }
         await this.stop();
         this.gpuFallbackActive = !fallbackToVulkan;
         const fallbackOptions = { ...options, useCuda: false, useVulkan: fallbackToVulkan };
         delete fallbackOptions.fallbackToVulkan;
+        // Vulkan is only tried when CUDA fails, so on a machine where CUDA
+        // works it never starts on its own. When the CUDA that failed had
+        // worked, Vulkan on the same GPU failing next shares the cause.
+        if (fallbackToVulkan) fallbackOptions.cascadeProven = proven;
         try {
           return await this._doStart(modelPath, fallbackOptions);
         } finally {
@@ -775,6 +821,7 @@ class WhisperServerManager extends EventEmitter {
             this.emit(backend === "cuda" ? "cuda-fallback" : "gpu-fallback", {
               reason,
               fallbackBackend: this.activeGpuBackend ?? "cpu",
+              proven,
             });
           }
         }
@@ -830,6 +877,7 @@ class WhisperServerManager extends EventEmitter {
       });
     }
 
+    if (gpuProofKey) this.startedGpuKeys.add(gpuProofKey);
     this.startHealthCheck();
 
     debugLogger.info("whisper-server started successfully", {
@@ -1021,7 +1069,7 @@ class WhisperServerManager extends EventEmitter {
     });
 
     // signal is optional; only cancellable uploads pass one.
-    const { language, initialPrompt, signal, skipDecoderThresholds } = options;
+    const { language, initialPrompt, signal, skipDecoderThresholds, includeLanguage } = options;
     if (signal?.aborted) throw createAbortError("whisper-server transcription cancelled");
 
     // whisper.cpp wants 16 kHz mono PCM16; a renderer PCM tap delivers exactly that.
@@ -1080,8 +1128,15 @@ class WhisperServerManager extends EventEmitter {
     parts.push(
       `--${boundary}\r\n` +
         `Content-Disposition: form-data; name="response_format"\r\n\r\n` +
-        `json\r\n`
+        `${includeLanguage && !this.isRemote ? "verbose_json" : "json"}\r\n`
     );
+    if (includeLanguage && !this.isRemote) {
+      // Live captions need language metadata without the per-token timing payload.
+      parts.push(
+        `--${boundary}\r\nContent-Disposition: form-data; name="token_timestamps"\r\n\r\nfalse\r\n`,
+        `--${boundary}\r\nContent-Disposition: form-data; name="no_language_probabilities"\r\n\r\ntrue\r\n`
+      );
+    }
     parts.push(`--${boundary}--\r\n`);
 
     const bodyParts = parts.map((part) => (typeof part === "string" ? Buffer.from(part) : part));
@@ -1089,6 +1144,7 @@ class WhisperServerManager extends EventEmitter {
 
     const generation = this.startGeneration;
     const modelPath = this.modelPath;
+    const gpuProofKey = this.useCuda || this.useVulkan ? this.gpuProofKey : null;
     // Where this request's output starts in the server's stderr: a crash is
     // explained by what the failing request printed, not by earlier requests
     const stderrMark = {
@@ -1097,7 +1153,9 @@ class WhisperServerManager extends EventEmitter {
     };
 
     try {
-      return await this._postInference(body, boundary, signal);
+      const result = await this._postInference(body, boundary, signal);
+      if (gpuProofKey) this.transcribedGpuKeys.add(gpuProofKey);
+      return result;
     } catch (err) {
       // A cancel is not a server failure: rethrow before the retry/CPU-fallback
       // logic so it never triggers a server restart.
@@ -1150,7 +1208,6 @@ class WhisperServerManager extends EventEmitter {
               statusCode: res.statusCode,
               elapsed: Date.now() - startTime,
               responseLength: data.length,
-              responsePreview: data.slice(0, 500),
             });
 
             if (res.statusCode !== 200) {
@@ -1257,6 +1314,7 @@ class WhisperServerManager extends EventEmitter {
     signal?.throwIfAborted();
     assertLocalModelOperation(this);
     const backend = this.useCuda ? "cuda" : "vulkan";
+    const proven = this.transcribedGpuKeys.has(this.gpuProofKey);
     const fallbackToVulkan = backend === "cuda" && this.lastStartOptions.fallbackToVulkan === true;
     // Read the crashed server's output now (the start below replaces it),
     // from where the failing request began. A peer's replacement server is a
@@ -1278,7 +1336,7 @@ class WhisperServerManager extends EventEmitter {
       }
     );
     if (fallbackToVulkan) {
-      this.emit("cuda-fallback", { reason, fallbackBackend: "vulkan" });
+      this.emit("cuda-fallback", { reason, fallbackBackend: "vulkan", proven });
     }
     const fallbackOptions = {
       ...this.lastStartOptions,
@@ -1286,6 +1344,7 @@ class WhisperServerManager extends EventEmitter {
       useVulkan: fallbackToVulkan,
     };
     delete fallbackOptions.fallbackToVulkan;
+    if (fallbackToVulkan) fallbackOptions.cascadeProven = proven;
     await this.start(modelPath, fallbackOptions);
     this.gpuFallbackActive = !this.useVulkan;
     // Emit only once the server is up: it tells whether CPU is in use, or a
@@ -1294,6 +1353,7 @@ class WhisperServerManager extends EventEmitter {
       this.emit(backend === "cuda" ? "cuda-fallback" : "gpu-fallback", {
         reason,
         fallbackBackend: this.activeGpuBackend ?? "cpu",
+        proven,
       });
     }
     return await this._postInference(body, boundary, signal);

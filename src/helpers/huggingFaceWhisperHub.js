@@ -580,6 +580,10 @@ function parseRepoFiles(raw, whisperModels = {}, installedSizes = new Set()) {
     revision: raw.sha,
     trusted,
     url: repoPageUrl(raw.id),
+    downloads: raw.downloads,
+    likes: raw.likes,
+    createdAt: raw.createdAt,
+    lastModified: raw.lastModified,
     files,
     ggufCount,
   };

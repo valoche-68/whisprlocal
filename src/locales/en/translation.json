@@ -7231,6 +7231,7 @@
     "serverToken": "Server token (optional)"
   },
   "huggingFaceBrowser": {
+    "compatibleFiles": "Compatible files: {{total}}",
     "piperCatalog": "Piper voice catalogue",
     "open": "Browse models",
     "placeholder": "Model name, repository or Hugging Face link",
@@ -7272,7 +7273,7 @@
     "kinds": {
       "whisper": {
         "title": "Speech recognition models",
-        "description": "Explore public Whisper GGML (.bin) models."
+        "description": "Choose a repository to see its compatible Whisper GGML (.bin) variants. Results only include verified download sources."
       },
       "translation": {
         "title": "Translation models",
@@ -7280,7 +7281,7 @@
       },
       "voice": {
         "title": "Read-aloud voices",
-        "description": "Explore public Piper ONNX voices."
+        "description": "Open the Piper catalogue to browse its compatible ONNX voices."
       },
       "language": {
         "title": "Language models",

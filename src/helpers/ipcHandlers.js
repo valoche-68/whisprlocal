@@ -2089,43 +2089,56 @@ class IPCHandlers {
   async _browseHubWhisper(event, query, sort, cursor) {
     const hub = huggingFaceWhisperHub;
     const sortKey = sort ?? "trending";
-    const baseUrl = hub.discoveryUrl(query, sortKey);
-    const context = { k: "whisper", q: query, s: sortKey };
-    const start = cursor == null
-      ? { c: null, o: 0 }
-      : hub.cursorPosition(hub.decodeCursor(cursor, context));
-    const defaults = !query && sortKey === "trending"
-      ? [...hub.DEFAULT_WHISPER_REPOS, ...hub.WHISPER_MIRRORS]
-      : [];
-    const fetchPage = (url) => {
-      assertAllowed(url);
-      return this._hubDeps().fetchJsonPage(url, { signal: AbortSignal.timeout(12_000) });
-    };
-    const page = await hub.collectHubPage({
-      start,
-      lead: cursor == null
-        ? defaults.map((id) => ({ id, trusted: hub.isTrustedPublisher(id), url: hub.repoPageUrl(id) }))
-        : [],
-      fetchPage: (hubCursor) => hub.readHubPage(fetchPage, baseUrl, hubCursor),
-      accept: (item) => {
-        const [repo] = hub.discoverWhisperRepos([item], modelRegistryData.whisperModels);
-        return repo && hub.isWhisperDownloadSource(repo.id) && !defaults.includes(repo.id) ? repo : null;
-      },
-      verify: async (repo) => {
-        const listing = await this._listHuggingFaceWhisperFiles(event, repo.id);
-        if (!listing.success) {
-          if (["REPO_UNAVAILABLE", "INVALID_RESPONSE", "INVALID_REPO"].includes(listing.code)) return null;
-          throw Object.assign(new Error(listing.error), { code: listing.code });
-        }
-        const files = listing.files.filter((file) => file.downloadable && file.slot);
-        return files.length ? { ...repo, listing: { ...listing, files } } : null;
-      },
-    });
-    return {
-      repos: page.results,
-      ...(page.next ? { nextCursor: hub.encodeCursor({ x: context, ...page.next }) } : {}),
-      ...(page.exhaustive ? {} : { exhaustive: false }),
-    };
+    if (!Object.hasOwn(hub.HUB_SORT_FIELDS, sortKey)) {
+      throw Object.assign(new Error("Invalid sort"), { code: "INVALID_SORT" });
+    }
+    if (cursor != null) throw hub.cursorError();
+
+    // Browse the known compatible sources. A raw Hub search can find thousands of
+    // ASR repositories whose files have no supported Whisper slot.
+    const sources = [...hub.DEFAULT_WHISPER_REPOS, ...hub.WHISPER_MIRRORS];
+    const tokens = (value) => value.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    const searchTerms = tokens(query);
+    const listings = await Promise.all(
+      sources.map((id) => this._listHuggingFaceWhisperFiles(event, id))
+    );
+    const repos = [];
+    for (const [index, listing] of listings.entries()) {
+      if (!listing.success) continue;
+      const id = sources[index];
+      const repoTerms = tokens(id);
+      const files = listing.files.filter((file) => {
+        if (!file.downloadable || !file.slot) return false;
+        const terms = new Set([...repoTerms, ...tokens(file.path)]);
+        return searchTerms.every((term) => terms.has(term));
+      });
+      if (files.length) {
+        const { downloads, likes, createdAt, lastModified, trusted, url } = listing;
+        repos.push({
+          id,
+          downloads,
+          likes,
+          createdAt,
+          lastModified,
+          trusted,
+          url,
+          listing: { ...listing, files },
+        });
+      }
+    }
+    if (listings.every((listing) => !listing.success)) {
+      const failure = listings[0];
+      throw Object.assign(new Error(failure.error), { code: failure.code });
+    }
+    const field = hub.HUB_SORT_FIELDS[sortKey];
+    if (sortKey !== "trending") {
+      const sortValue = (repo) =>
+        sortKey === "created" || sortKey === "recent"
+          ? Date.parse(repo[field]) || 0
+          : repo[field] || 0;
+      repos.sort((a, b) => sortValue(b) - sortValue(a));
+    }
+    return { repos, exhaustive: listings.every((listing) => listing.success) };
   }
 
   _getHuggingFaceAccessibility() {

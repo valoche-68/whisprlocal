@@ -1482,6 +1482,24 @@ export default function HuggingFaceWhisperBrowser({
   const selectClass =
     "h-8 rounded-md border border-border bg-surface-1 px-2 text-xs text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 dark:border-border-subtle";
   const listingTrusted = listing?.trusted ?? selectedRepo?.trusted;
+  const pageVoicesInDetails = kind === "voice" && listing?.repo === "rhasspy/piper-voices";
+  const loadMoreButton = (
+    <Button
+      ref={loadMoreButtonRef}
+      type="button"
+      size="sm"
+      variant="outline"
+      className="h-8 w-full text-xs"
+      data-testid={`${prefix}-load-more`}
+      disabled={busy !== null}
+      onClick={() => void loadMore()}
+    >
+      {busy === "more" && <Loader2 size={12} className="me-1.5 animate-spin" aria-hidden="true" />}
+      {busy === "more"
+        ? t("huggingFaceBrowser.loadingMore", { defaultValue: "Loading more…" })
+        : t("huggingFaceBrowser.loadMore", { defaultValue: "Load more" })}
+    </Button>
+  );
 
   const markRemoved = (slot: string) => {
     const clearSlot = (current: HuggingFaceModelFilesResult | undefined) =>
@@ -1527,16 +1545,16 @@ export default function HuggingFaceWhisperBrowser({
         </DialogTrigger>
         <DialogContent
           data-testid={`${prefix}-dialog`}
-          className="flex max-h-[min(88vh,720px)] max-w-3xl flex-col gap-0 overflow-hidden p-0"
+          className="flex h-[min(88vh,720px)] max-w-3xl flex-col gap-0 overflow-hidden p-0"
         >
-          <DialogHeader className="space-y-1 border-b border-border px-5 pb-3 pt-5 pe-12">
+          <DialogHeader className="shrink-0 space-y-1 border-b border-border px-5 pb-3 pt-5 pe-12">
             <DialogTitle className="text-base">{kindTitle}</DialogTitle>
             <DialogDescription className="text-xs leading-snug">
               {kindDescription}
             </DialogDescription>
           </DialogHeader>
 
-          <div className="flex flex-wrap items-center gap-2 border-b border-border px-5 py-3">
+          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-5 py-3">
             <form className="flex min-w-[14rem] flex-1 gap-2" onSubmit={submitSearch} role="search">
               <Input
                 data-testid={`${prefix}-query`}
@@ -1626,7 +1644,7 @@ export default function HuggingFaceWhisperBrowser({
               aria-label={t("huggingFaceBrowser.resultsLabel", { defaultValue: "Repositories" })}
               aria-busy={busy === "search" || busy === "more" ? "true" : undefined}
               className={cn(
-                "min-h-[14rem] overflow-y-auto border-border sm:border-e",
+                "min-h-0 overflow-y-auto border-border sm:border-e",
                 listing && "hidden sm:block"
               )}
             >
@@ -1737,6 +1755,14 @@ export default function HuggingFaceWhisperBrowser({
                                 })}
                               </Badge>
                             )}
+                            {(isWhisper || kind === "voice") && variants.length > 1 && (
+                              <span>
+                                {t("huggingFaceBrowser.compatibleFiles", {
+                                  total: variants.length,
+                                  defaultValue: "Compatible files: {{total}}",
+                                })}
+                              </span>
+                            )}
                             <LanguageBadges languages={repo.languages ?? []} />
                             {downloads && (
                               <span className="inline-flex items-center gap-0.5">
@@ -1802,26 +1828,8 @@ export default function HuggingFaceWhisperBrowser({
                   })}
                 </ul>
               )}
-              {canLoadMore && (
-                <div className="px-3 pb-3 pt-1">
-                  <Button
-                    ref={loadMoreButtonRef}
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-8 w-full text-xs"
-                    data-testid={`${prefix}-load-more`}
-                    disabled={busy !== null}
-                    onClick={() => void loadMore()}
-                  >
-                    {busy === "more" && (
-                      <Loader2 size={12} className="me-1.5 animate-spin" aria-hidden="true" />
-                    )}
-                    {busy === "more"
-                      ? t("huggingFaceBrowser.loadingMore", { defaultValue: "Loading more…" })
-                      : t("huggingFaceBrowser.loadMore", { defaultValue: "Load more" })}
-                  </Button>
-                </div>
+              {canLoadMore && !pageVoicesInDetails && (
+                <div className="px-3 pb-3 pt-1">{loadMoreButton}</div>
               )}
             </section>
 
@@ -1829,7 +1837,7 @@ export default function HuggingFaceWhisperBrowser({
               aria-label={t("huggingFaceBrowser.detailsLabel", {
                 defaultValue: "Repository files",
               })}
-              className={cn("min-h-[14rem] overflow-y-auto", !listing && "hidden sm:block")}
+              className={cn("min-h-0 overflow-y-auto", !listing && "hidden sm:block")}
             >
               {listing ? (
                 <div className="space-y-2 p-4" data-testid={`${prefix}-files`}>
@@ -2038,6 +2046,7 @@ export default function HuggingFaceWhisperBrowser({
                       })}
                     </ul>
                   )}
+                  {canLoadMore && pageVoicesInDetails && loadMoreButton}
                   {isWhisper && (listing.ggufCount ?? 0) > 0 && (
                     <p className="text-xs leading-snug text-muted-foreground/80">
                       {t("transcription.huggingFace.ggufNote", {
@@ -2059,7 +2068,7 @@ export default function HuggingFaceWhisperBrowser({
             </section>
           </div>
 
-          <div className="min-h-[2.25rem] border-t border-border px-5 py-2">
+          <div className="min-h-[2.25rem] shrink-0 border-t border-border px-5 py-2">
             {message ? (
               <p
                 role={message.kind === "error" ? "alert" : "status"}

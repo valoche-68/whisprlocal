@@ -432,7 +432,10 @@ test("language (generic bridge): preverified repos open their details before dow
   const oldListCalls = calls.filter((c) => c[0] === "list").length;
   await click($('[data-testid="lm-repos"] button[data-repo="org/one-variant"]'));
   assert.equal(calls.filter((c) => c[0] === "list").length, oldListCalls);
-  assert.ok(calls.every(([action]) => action !== "download"), "opening does not start a download");
+  assert.ok(
+    calls.every(([action]) => action !== "download"),
+    "opening does not start a download"
+  );
   await click($('[data-testid="lm-download"]'));
   assert.deepEqual(calls.at(-1), [
     "download",
@@ -801,8 +804,10 @@ test("pagination (voice): repeated Piper repo merges and dedupes files into cach
     { repo: "rhasspy/piper-voices", path: "fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx" },
   ]);
 
-  // Load page 2 of Piper voices.
-  await click($('[data-testid="vp-load-more"]'));
+  // The next page is accessible from the open details on narrow windows.
+  const moreVoices = $('[data-testid="vp-files"] [data-testid="vp-load-more"]');
+  assert.ok(moreVoices);
+  await click(moreVoices);
   assert.deepEqual(
     calls.at(-1),
     ["search", "voice", "", "trending", undefined, "voice-2"],
@@ -1211,7 +1216,9 @@ test("an installed Hub language model can be removed after confirmation", async 
   await click($('[data-testid="hf-language-repos"] button[data-repo]'));
   await click($('[aria-label="Remove one.gguf"]'));
   assert.deepEqual(calls, []);
-  await click($$('[role="dialog"] button').find((button) => button.textContent.trim() === "Delete"));
+  await click(
+    $$('[role="dialog"] button').find((button) => button.textContent.trim() === "Delete")
+  );
   assert.deepEqual(calls, ["imported:one-verified.gguf"]);
   assert.ok($('[data-testid="hf-language-download"]'));
 });

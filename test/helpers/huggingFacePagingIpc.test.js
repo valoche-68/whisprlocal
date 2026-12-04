@@ -51,96 +51,69 @@ function setup(t) {
 const search = (handlers, kind, query, sort, parameters, cursor, event = trustedEvent) =>
   handlers._handleHuggingFaceModels(event, "search", kind, query, sort, parameters, cursor);
 
-// A Hub serving /api/models in pages linked like the real one, and repo listings.
-function whisperHub(handlers, pages, { unverifiable = new Set() } = {}) {
-  const listings = [];
-  const infos = [];
-  handlers._hubFetchJsonPage = async (url) => {
-    const request = new URL(url);
-    assert.equal(request.origin, "https://huggingface.co");
-    assert.equal(request.pathname, "/api/models");
-    listings.push(request);
-    const cursor = request.searchParams.get("cursor");
-    const index = cursor ? Number(Buffer.from(cursor, "base64").toString().slice(4)) : 0;
-    const next = new URL(`${request.origin}${request.pathname}`);
-    for (const [key, value] of request.searchParams)
-      if (key !== "cursor") next.searchParams.append(key.replace(/\[\]$/, ""), value);
-    next.searchParams.set("cursor", Buffer.from(`page${index + 1}`).toString("base64"));
-    return {
-      data: pages[index].map((id) => ({ id, siblings: [{ rfilename: "ggml-base.bin" }] })),
-      link: index + 1 < pages.length ? `<${next}>; rel="next"` : null,
-    };
-  };
-  handlers._hubFetchJson = async (url) => {
-    const id = decodeURIComponent(new URL(url).pathname.slice("/api/models/".length));
-    infos.push(id);
+test("Whisper browses verified sources across sorts and searches their compatible file names", async (t) => {
+  const handlers = setup(t);
+  const official = "ggerganov/whisper.cpp";
+  const firstMirror = "VoiceScribe/whisper-large-v3-turbo-whispercpp";
+  const secondMirror = "Nicolassuez/whisper.cpp";
+  const turbo = "ggml-large-v3-turbo-q5_0.bin";
+  const calls = [];
+  handlers._hubFetchJsonPage = async () => assert.fail("no Hub discovery page required");
+  handlers._hubFetchJson = async (value) => {
+    const url = new URL(value);
+    const id = decodeURIComponent(url.pathname.slice("/api/models/".length));
+    calls.push(id);
     return {
       id,
       sha: SHA,
+      likes: { [official]: 5, [firstMirror]: 3, [secondMirror]: 8 }[id],
       siblings: [
+        { rfilename: "ggml-base.bin", lfs: { sha256: "a".repeat(64) } },
         {
-          rfilename: "ggml-base.bin",
-          lfs: unverifiable.has(id) ? {} : { sha256: "a".repeat(64) },
+          rfilename: turbo,
+          lfs: {
+            sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+          },
         },
       ],
     };
   };
-  return { listings, infos };
-}
 
-test("whisper search pages verified, trusted repos with the Hub's own cursor", async (t) => {
-  const handlers = setup(t);
-  const repos = Array.from({ length: 15 }, (_, i) => `ggml-org/whisper-${String(i).padStart(2, "0")}`);
-  const pages = [
-    ["someone/whisper-ggml", ...repos.slice(0, 8)],
-    [...repos.slice(8), "ggerganov/whisper.cpp"],
-  ];
-  const hub = whisperHub(handlers, pages, { unverifiable: new Set([repos[3]]) });
-
-  // The default trending view starts with the official repository, once.
-  const first = await search(handlers, "whisper", "", "trending");
-  assert.equal(first.success, true, first.error);
+  const defaultView = await search(handlers, "whisper", "", "trending");
+  assert.equal(defaultView.success, true, defaultView.error);
   assert.deepEqual(
-    first.repos.map((r) => r.id),
-    ["ggerganov/whisper.cpp", ...repos.filter((_, i) => i !== 3).slice(0, 11)]
+    defaultView.repos.map((r) => r.id),
+    [official, firstMirror, secondMirror]
   );
-  assert.equal(typeof first.nextCursor, "string");
-  assert.ok(!first.nextCursor.includes("huggingface"), "the renderer never gets a URL");
-  assert.equal(hub.listings[0].searchParams.get("sort"), "trendingScore");
-  assert.ok(first.repos.every((r) => r.listing.revision === SHA && r.listing.files.every((f) => f.slot)));
+  assert.deepEqual(
+    defaultView.repos.map((r) => r.listing.files.length),
+    [2, 1, 1]
+  );
+  assert.deepEqual(calls, [official, firstMirror, secondMirror]);
+  assert.equal(defaultView.nextCursor, undefined);
 
-  const second = await search(handlers, "whisper", "", "trending", undefined, first.nextCursor);
-  assert.equal(second.success, true, second.error);
-  assert.deepEqual(second.repos.map((r) => r.id), repos.filter((_, i) => i !== 3).slice(11));
-  assert.equal(second.nextCursor, undefined);
-  // Untrusted publishers are never listed; the default repo is not repeated from the stream.
-  assert.ok(!hub.infos.includes("someone/whisper-ggml"));
-  assert.equal(hub.infos.filter((id) => id === "ggerganov/whisper.cpp").length, 1);
-  assert.ok(hub.listings.slice(1).every((u) => u.searchParams.has("cursor")));
+  const byLikes = await search(handlers, "whisper", "", "likes");
+  assert.deepEqual(
+    byLikes.repos.map((r) => r.id),
+    [secondMirror, official, firstMirror]
+  );
+  const byModel = await search(handlers, "whisper", "base", "created");
+  assert.deepEqual(
+    byModel.repos.map((r) => r.id),
+    [official]
+  );
+  assert.deepEqual(
+    byModel.repos[0].listing.files.map((file) => file.path),
+    ["ggml-base.bin"]
+  );
+  const noMatches = await search(handlers, "whisper", "unavailable", "popular");
+  assert.deepEqual(noMatches, { success: true, repos: [] });
 
-  // Any other sort is the Hub's order alone: the official repository where the Hub puts it.
-  const byLikes = [];
-  let cursor;
-  do {
-    const page = await search(handlers, "whisper", "", "likes", undefined, cursor);
-    assert.equal(page.success, true, page.error);
-    byLikes.push(...page.repos.map((r) => r.id));
-    cursor = page.nextCursor;
-  } while (cursor);
-  assert.deepEqual(byLikes, [...repos.filter((_, i) => i !== 3), "ggerganov/whisper.cpp"]);
-  assert.equal(hub.listings.at(-1).searchParams.get("sort"), "likes");
-
-  // The cursor continues only the search that made it.
-  for (const [query, sort] of [["whisper", "trending"], ["", "created"]])
-    assert.equal((await search(handlers, "whisper", query, sort, undefined, first.nextCursor)).code, "INVALID_CURSOR");
-  assert.equal((await search(handlers, "translation", "", "trending", "any", first.nextCursor)).code, "INVALID_CURSOR");
-  assert.equal((await search(handlers, "whisper", "", "likes", undefined, 7)).code, "INVALID_CURSOR");
-  assert.equal((await search(handlers, "whisper", "", "likes", undefined, "x".repeat(5000))).code, "INVALID_CURSOR");
-  assert.equal((await search(handlers, "whisper", "", "largest")).code, "INVALID_SORT");
   assert.equal(
-    (await search(handlers, "whisper", "", "likes", undefined, first.nextCursor, {})).code,
-    "UNAUTHORIZED_WINDOW"
+    (await search(handlers, "whisper", "", "likes", undefined, "old-cursor")).code,
+    "INVALID_CURSOR"
   );
+  assert.equal((await search(handlers, "whisper", "", "largest")).code, "INVALID_SORT");
 });
 
 test("pasted links are refused with their reason, before any request", async (t) => {
@@ -198,14 +171,22 @@ test("voice and language searches pass the cursor through and return the next on
     },
     browse: async (...args) => {
       calls.push(["browse", args]);
-      return { success: true, repos: [{ id: "Qwen/X-GGUF" }], nextCursor: "next", sortedWithinPage: true };
+      return {
+        success: true,
+        repos: [{ id: "Qwen/X-GGUF" }],
+        nextCursor: "next",
+        sortedWithinPage: true,
+      };
     },
   };
   const voices = await search(handlers, "voice", "dutch", "trending", undefined, "voices-cursor");
   assert.deepEqual(calls[0], ["voices", { query: "dutch", cursor: "voices-cursor" }]);
   assert.equal(voices.nextCursor, "voices-next");
   assert.equal(voices.exhaustive, false);
-  assert.deepEqual(voices.repos[0].listing.files.map((f) => f.path), ["a.onnx"]);
+  assert.deepEqual(
+    voices.repos[0].listing.files.map((f) => f.path),
+    ["a.onnx"]
+  );
   assert.equal((await search(handlers, "voice", "dutch", "largest")).code, "INVALID_SORT");
 
   const language = await search(handlers, "language", "qwen", "largest", "small", "lang-cursor");

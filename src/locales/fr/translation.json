@@ -7336,7 +7336,6 @@
     "likes": "J’aime {{formatted}}",
     "filterFiles": "Filtrer les fichiers par nom ou langue",
     "noMatchingFiles": "Aucun fichier ne correspond à ce filtre.",
-    "downloadVariant": "Télécharger {{file}} depuis {{repo}}",
     "requestedFile": {
       "missing": "{{file}} n’est pas un fichier de modèle installable dans cette catégorie.",
       "refused": "Impossible d’installer {{file}} : {{reason}}",

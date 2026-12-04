@@ -1679,7 +1679,7 @@ export default function HuggingFaceWhisperBrowser({
                     const updated = formatDate(repo.lastModified);
                     const created = appliedSort === "created" ? formatDate(repo.createdAt) : null;
                     const paramCount = formatParameters(repo.parameters);
-                    // Exactly one compatible variant: it downloads straight from the results.
+                    // A single variant can show its status without opening the repository.
                     const variants = repo.listing?.success ? compatibleFiles(repo.listing) : [];
                     const only = variants.length === 1 ? variants[0] : null;
                     const onlyRepo = repo.listing?.repo ?? repo.id;
@@ -1796,33 +1796,7 @@ export default function HuggingFaceWhisperBrowser({
                                 ? `${downloading.percentage}%`
                                 : downloadingText}
                             </span>
-                          ) : (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              className="me-1 h-7 shrink-0 px-2 text-xs"
-                              data-testid={`${prefix}-repo-download`}
-                              aria-label={t("huggingFaceBrowser.downloadVariant", {
-                                repo: repo.id,
-                                file: only.path,
-                                defaultValue: "Download {{file}} from {{repo}}",
-                              })}
-                              title={only.path}
-                              disabled={downloading !== null || busy !== null}
-                              onClick={() =>
-                                void download(
-                                  { repo: onlyRepo, revision: repo.listing?.revision },
-                                  only
-                                )
-                              }
-                            >
-                              <Download size={12} className="me-1" />
-                              {t("transcription.huggingFace.download", {
-                                defaultValue: "Download",
-                              })}
-                            </Button>
-                          ))}
+                          ) : null)}
                       </li>
                     );
                   })}

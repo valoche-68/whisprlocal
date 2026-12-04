@@ -343,7 +343,7 @@ test("voice (generic bridge): empty results and no repository sorting", async (t
   assert.match($('[role="dialog"]').textContent, /No repositories found/);
 });
 
-test("language (generic bridge): preverified listings hide, download from the row, or open at once", async (t) => {
+test("language (generic bridge): preverified repos open their details before downloading", async (t) => {
   const calls = [];
   const sha = "b".repeat(40);
   const listingOf = (repo, files) => ({ success: true, repo, revision: sha, files });
@@ -426,11 +426,14 @@ test("language (generic bridge): preverified listings hide, download from the ro
   assert.deepEqual(repoIds(), ["org/one-variant"]);
   await choose($('[data-testid="lm-parameters"]'), "any");
 
-  // Exactly one compatible variant: Download sits on the result itself.
-  const rowDownloads = $$('[data-testid="lm-repo-download"]');
-  assert.equal(rowDownloads.length, 1, "only the single-variant repo downloads from the row");
-  assert.match(rowDownloads[0].getAttribute("aria-label"), /one-Q4_K_M\.gguf/);
-  await click(rowDownloads[0]);
+  // Even a single compatible variant must be opened before it can be downloaded.
+  assert.equal($('[data-testid="lm-repo-download"]'), null);
+  assert.equal($('[data-testid="lm-download"]'), null);
+  const oldListCalls = calls.filter((c) => c[0] === "list").length;
+  await click($('[data-testid="lm-repos"] button[data-repo="org/one-variant"]'));
+  assert.equal(calls.filter((c) => c[0] === "list").length, oldListCalls);
+  assert.ok(calls.every(([action]) => action !== "download"), "opening does not start a download");
+  await click($('[data-testid="lm-download"]'));
   assert.deepEqual(calls.at(-1), [
     "download",
     "language",
@@ -941,7 +944,7 @@ test("persistent download progress: hydrates on mount, updates closed card & dia
   assert.ok(dialogBar);
   assert.equal(dialogBar.getAttribute("aria-valuenow"), "42");
   assert.match($('[data-testid="dl-repo-progress"]').textContent, /42%/);
-  assert.equal($('[data-testid="dl-repo-download"]').disabled, true);
+  assert.equal($('[data-testid="dl-repo-download"]'), null);
 
   // Closing the dialog brings the global progress bar back to the closed card.
   await ui.press($('[role="dialog"]'), "Escape");

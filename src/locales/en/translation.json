@@ -7308,7 +7308,6 @@
     "likes": "Likes {{formatted}}",
     "filterFiles": "Filter files by name or language",
     "noMatchingFiles": "No files match this filter.",
-    "downloadVariant": "Download {{file}} from {{repo}}",
     "requestedFile": {
       "missing": "{{file}} is not a model file this category can install.",
       "refused": "{{file}} can't be installed: {{reason}}",

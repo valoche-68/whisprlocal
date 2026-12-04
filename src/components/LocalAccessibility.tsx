@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowUpDown } from "./icons";
 import { LOCAL_MODELS_CHANGED_EVENT } from "../hooks/useModelDownload";
@@ -161,12 +161,61 @@ export default function LocalAccessibility({
   const { t } = useTranslation();
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [modelLists, setModels] = useState<ModelLists>();
+  const [modelsSettled, setModelsSettled] = useState(false);
   const [error, setError] = useState("");
+  const [modelsError, setModelsError] = useState("");
   const [pending, setPending] = useState("");
   const [text, setText] = useState("");
   const captions = mode === "captions";
   const snapshotRef = useRef<Snapshot | undefined>(undefined);
   snapshotRef.current = snapshot;
+  const mountedRef = useRef(true);
+  const modelsRequestRef = useRef(0);
+  const suppressSelfModelEventRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      modelsRequestRef.current += 1;
+    };
+  }, []);
+
+  const fetchModels = useCallback(async (): Promise<ModelLists | undefined> => {
+    const requestId = ++modelsRequestRef.current;
+    try {
+      const data = await request<ModelLists>("models");
+      if (mountedRef.current && requestId === modelsRequestRef.current) {
+        setModels(data);
+        setModelsError("");
+        setModelsSettled(true);
+      }
+      return data;
+    } catch (reason) {
+      if (mountedRef.current && requestId === modelsRequestRef.current) {
+        setModelsSettled(true);
+        throw reason;
+      }
+      return undefined;
+    }
+  }, []);
+
+  const refreshModels = useCallback(() => {
+    void fetchModels().catch((reason) => {
+      if (mountedRef.current) {
+        setModelsError(reason instanceof Error ? reason.message : String(reason));
+      }
+    });
+  }, [fetchModels]);
+
+  const notifySharedModelsChanged = useCallback(() => {
+    suppressSelfModelEventRef.current = true;
+    try {
+      window.dispatchEvent(new Event(LOCAL_MODELS_CHANGED_EVENT));
+    } finally {
+      suppressSelfModelEventRef.current = false;
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -183,24 +232,23 @@ export default function LocalAccessibility({
       .catch((reason) => {
         if (active) setError(reason.message);
       });
-    const refreshModels = () =>
-      request<ModelLists>("models")
-        .then((data) => {
-          if (active) setModels(data);
-        })
-        .catch((reason) => {
-          if (active) setError(reason.message);
-        });
+    const handleModelsChanged = () => {
+      if (!suppressSelfModelEventRef.current) refreshModels();
+    };
     if (settingsOnly) {
-      void refreshModels();
-      window.addEventListener(LOCAL_MODELS_CHANGED_EVENT, refreshModels);
+      refreshModels();
+      window.addEventListener(LOCAL_MODELS_CHANGED_EVENT, handleModelsChanged);
+      window.addEventListener("openwhispr-models-cleared", handleModelsChanged);
+      window.addEventListener("focus", handleModelsChanged);
     }
     return () => {
       active = false;
-      window.removeEventListener(LOCAL_MODELS_CHANGED_EVENT, refreshModels);
+      window.removeEventListener(LOCAL_MODELS_CHANGED_EVENT, handleModelsChanged);
+      window.removeEventListener("openwhispr-models-cleared", handleModelsChanged);
+      window.removeEventListener("focus", handleModelsChanged);
       remove?.();
     };
-  }, [settingsOnly]);
+  }, [settingsOnly, refreshModels]);
 
   async function perform(task: string, action: () => Promise<unknown>) {
     setPending(task);
@@ -238,17 +286,19 @@ export default function LocalAccessibility({
               : (result?.error ?? t("transcription.whisperImport.errors.invalidModel"))
           );
         }
-        window.dispatchEvent(new Event(LOCAL_MODELS_CHANGED_EVENT));
-        setModels(await request<ModelLists>("models"));
+        await fetchModels();
+        notifySharedModelsChanged();
         return;
       }
       const result = await request<unknown>("model", kind, action, id);
-      const lists = await request<ModelLists>("models");
-      setModels(lists);
+      const lists = await fetchModels();
       if (action === "remove") {
         // Recognition and stock translation files are shared: let the other pickers re-read.
-        if (kind !== "voice") window.dispatchEvent(new Event(LOCAL_MODELS_CHANGED_EVENT));
+        if (kind !== "voice") notifySharedModelsChanged();
         return;
+      }
+      if (action === "download" && kind !== "voice") {
+        notifySharedModelsChanged();
       }
       const next = action === "download" ? id : typeof result === "string" ? result : undefined;
       const listKey = kind === "voice" ? "voices" : kind;
@@ -272,7 +322,8 @@ export default function LocalAccessibility({
     ? ["starting", "active"].includes(state.captions)
     : ["starting", "playing"].includes(state.speech);
   const status = captions ? state.captions : state.speech;
-  const displayError = error || (captions ? state.captionError : state.speechError);
+  const displayError = error || modelsError || (captions ? state.captionError : state.speechError);
+  const modelsLoading = settingsOnly && !modelsSettled && modelLists === undefined;
 
   function languageSelect(
     key: "captionSource" | "captionTarget" | "speechSource" | "speechTarget",
@@ -308,12 +359,14 @@ export default function LocalAccessibility({
     models: Model[] | undefined
   ) {
     return (
-      <SettingsPanel>
+      <SettingsPanel data-testid={`accessibility-panel-${kind}`}>
         <SettingsPanelRow>
           <AccessibilityModelPicker
             kind={kind}
             title={t(`accessibility.${key}`)}
             models={Array.isArray(models) ? models : []}
+            loading={modelsLoading}
+            inventoryLoaded={Array.isArray(models)}
             selectedId={settings[key]}
             pending={pending}
             importLabel={t(`accessibility.import_${kind}`)}
@@ -327,11 +380,7 @@ export default function LocalAccessibility({
           <HuggingFaceWhisperBrowser
             kind={kind === "recognition" ? "whisper" : kind}
             testIdPrefix={`${mode}-hf-${kind}`}
-            onInstalled={() =>
-              void request<ModelLists>("models").then(setModels, (reason: Error) =>
-                setError(reason.message)
-              )
-            }
+            onInstalled={() => refreshModels()}
           />
         </SettingsPanelRow>
       </SettingsPanel>
@@ -438,7 +487,7 @@ export default function LocalAccessibility({
                   onClick={() =>
                     void perform("engine", async () => {
                       await request("engine");
-                      setModels(await request<ModelLists>("models"));
+                      await fetchModels();
                     })
                   }
                 >

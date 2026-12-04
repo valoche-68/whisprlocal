@@ -8,7 +8,8 @@ import { ProviderTabs } from "./ui/ProviderTabs";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { openExternalLink } from "../utils/externalLinks";
 import { SectionHeader } from "./ui/SettingsSection";
-import { Languages, Loader2, Mic, Upload } from "./icons";
+import { CircleAlert, Languages, Loader2, Mic, Upload } from "./icons";
+import { cn } from "./lib/utils";
 
 export type AccessibilityModel = {
   id: string;
@@ -77,6 +78,8 @@ export function AccessibilityModelPicker({
   models,
   selectedId,
   pending,
+  loading = false,
+  inventoryLoaded = !loading,
   importLabel,
   onSelect,
   onDownload,
@@ -88,6 +91,8 @@ export function AccessibilityModelPicker({
   models: AccessibilityModel[];
   selectedId: string;
   pending: string;
+  loading?: boolean;
+  inventoryLoaded?: boolean;
   importLabel: string;
   onSelect: (id: string) => void;
   onDownload: (id: string) => void;
@@ -124,6 +129,9 @@ export function AccessibilityModelPicker({
     browsedGroup && groups.some(([group]) => group === browsedGroup) ? browsedGroup : selectedGroup;
   const visible = groups.length > 1 ? (groups.find(([g]) => g === activeGroup)?.[1] ?? []) : list;
   const selected = list.find(({ id }) => id === selectedId);
+  const selectedInstalled = Boolean(selected?.installed);
+  const missingSelection = Boolean(inventoryLoaded && selectedId && !selectedInstalled);
+  const missingSelectionName = selected?.label || (selectedId ? baseName(selectedId) : "");
   const sourceUrl = selected?.sourceUrl;
 
   const handleDownload = (id: string) => {
@@ -209,6 +217,28 @@ export function AccessibilityModelPicker({
           {t("accessibility.downloading")}
         </p>
       )}
+      {missingSelection && (
+        <div
+          role="status"
+          data-testid={`accessibility-missing-${kind}`}
+          className="mb-2 flex items-start gap-2 rounded-md border border-warning/35 bg-warning/8 px-2.5 py-2 text-xs text-foreground"
+        >
+          <CircleAlert size={14} className="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+          <p className="min-w-0 leading-snug">
+            {selected
+              ? t("accessibility.activeNotInstalled", {
+                  name: missingSelectionName,
+                  defaultValue:
+                    "Selected preference ({{name}}) is not installed and requires download.",
+                })
+              : t("accessibility.selectedMissing", {
+                  name: missingSelectionName,
+                  defaultValue:
+                    "Selected preference ({{name}}) is not installed and requires download or import.",
+                })}
+          </p>
+        </div>
+      )}
       <h5 className="mb-2 text-xs font-medium text-foreground tracking-tight">
         {t("common.availableModels")}
       </h5>
@@ -231,12 +261,23 @@ export function AccessibilityModelPicker({
               recommended: model.recommended,
               isDownloaded: model.installed,
             };
-            const isSelected = model.id === selectedId;
+            // Only an installed model can be active; a saved-but-absent preference stays
+            // downloadable without showing "Active" alongside "Download".
+            const isActive = model.id === selectedId && model.installed;
+            const isSavedAbsent = model.id === selectedId && !model.installed;
             return (
-              <div key={model.id} className={busy ? "pointer-events-none opacity-70" : ""}>
+              <div
+                key={model.id}
+                data-model-id={model.id}
+                data-saved-preference={isSavedAbsent ? "true" : undefined}
+                className={cn(
+                  busy && "pointer-events-none opacity-70",
+                  isSavedAbsent && "rounded-md ring-1 ring-warning/40"
+                )}
+              >
                 <ModelCard
                   model={card}
-                  isSelected={isSelected}
+                  isSelected={isActive}
                   onSelect={handleSelect}
                   truncateDescription={!model.sizeBytes && !model.size && !!model.description}
                   // Local mode: download while missing, delete once installed.
@@ -247,9 +288,13 @@ export function AccessibilityModelPicker({
             );
           })}
         </div>
-      ) : (
+      ) : loading ? (
+        <p role="status" className="py-2 text-sm text-muted-foreground">
+          {t("common.loading")}
+        </p>
+      ) : inventoryLoaded ? (
         <p className="py-2 text-sm text-muted-foreground">{t("models.noneAvailable")}</p>
-      )}
+      ) : null}
       {selected?.attribution && (
         <p className="mt-2 text-xs text-muted-foreground">
           {[selected.attribution, selected.license].filter(Boolean).join(" · ")}
@@ -263,13 +308,6 @@ export function AccessibilityModelPicker({
         >
           {t("accessibility.voiceSource", { defaultValue: "Voice credits and license" })}
         </button>
-      )}
-      {selectedId && !selected?.installed && (
-        <p className="mt-2 text-xs text-muted-foreground">
-          {t("accessibility.activeNotInstalled", {
-            defaultValue: "The active model is not downloaded yet.",
-          })}
-        </p>
       )}
       <Button size="sm" variant="outline" className="mt-3" disabled={busy} onClick={onImport}>
         <Upload size={12} className="me-1.5" aria-hidden="true" />

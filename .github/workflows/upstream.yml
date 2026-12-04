@@ -145,4 +145,4 @@ jobs:
             exit 0
           fi
           gh api --method POST "repos/$GH_REPO/statuses/$SHA" -f state=success -f context=checks -f description='Imported code passed the local edition checks without publication credentials'
-          gh pr ready "$PR"
+          gh pr ready "$PR" --repo "$GH_REPO"

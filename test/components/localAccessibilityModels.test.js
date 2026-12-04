@@ -1046,11 +1046,22 @@ test("LocalAccessibility: embedded Hub browser install and removal refresh voice
   await ui.click(openHub);
   await ui.settle();
 
-  const repoDownload = happyWindow.document.querySelector(
-    '[data-testid="speech-hf-voice-repo-download"]'
+  assert.equal(
+    happyWindow.document.querySelector('[data-testid="speech-hf-voice-repo-download"]'),
+    null
   );
-  assert.ok(repoDownload, "quick download button appears in Hub browser");
-  await ui.click(repoDownload);
+  const openRepo = happyWindow.document.querySelector(
+    '[data-testid="speech-hf-voice-repos"] button[data-repo]'
+  );
+  assert.ok(openRepo, "repo row button exists");
+  await ui.click(openRepo);
+  await ui.settle();
+
+  const detailDownload = happyWindow.document.querySelector(
+    '[data-testid="speech-hf-voice-files"] [data-testid="speech-hf-voice-download"]'
+  );
+  assert.ok(detailDownload, "download action appears in the voice details");
+  await ui.click(detailDownload);
   await ui.settle();
 
   assert.equal(activeBadges(rowText(voicePanel, "fr_FR-siwis-medium").row).length, 1);
@@ -1058,14 +1069,7 @@ test("LocalAccessibility: embedded Hub browser install and removal refresh voice
   assert.equal(view.$('[data-testid="accessibility-missing-voice"]'), null);
   assert.deepEqual(saveCalls, []);
 
-  // Open the repository file listing, then remove the voice from inside the Hub browser -> LOCAL_MODELS_CHANGED_EVENT refreshes picker.
-  const openRepo = happyWindow.document.querySelector(
-    '[data-testid="speech-hf-voice-repos"] li button'
-  );
-  assert.ok(openRepo, "repo row button exists");
-  await ui.click(openRepo);
-  await ui.settle();
-
+  // Removing the voice from the open details refreshes the picker.
   const removeInHub = happyWindow.document.querySelector(
     '[data-testid="speech-hf-voice-files"] button[aria-label^="Remove "]'
   );

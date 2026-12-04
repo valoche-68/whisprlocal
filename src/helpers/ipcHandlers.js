@@ -2094,7 +2094,9 @@ class IPCHandlers {
     const start = cursor == null
       ? { c: null, o: 0 }
       : hub.cursorPosition(hub.decodeCursor(cursor, context));
-    const defaults = !query && sortKey === "trending" ? hub.DEFAULT_WHISPER_REPOS : [];
+    const defaults = !query && sortKey === "trending"
+      ? [...hub.DEFAULT_WHISPER_REPOS, ...hub.WHISPER_MIRRORS]
+      : [];
     const fetchPage = (url) => {
       assertAllowed(url);
       return this._hubDeps().fetchJsonPage(url, { signal: AbortSignal.timeout(12_000) });
@@ -2102,12 +2104,12 @@ class IPCHandlers {
     const page = await hub.collectHubPage({
       start,
       lead: cursor == null
-        ? defaults.map((id) => ({ id, trusted: true, url: hub.repoPageUrl(id) }))
+        ? defaults.map((id) => ({ id, trusted: hub.isTrustedPublisher(id), url: hub.repoPageUrl(id) }))
         : [],
       fetchPage: (hubCursor) => hub.readHubPage(fetchPage, baseUrl, hubCursor),
       accept: (item) => {
         const [repo] = hub.discoverWhisperRepos([item], modelRegistryData.whisperModels);
-        return repo?.trusted && !defaults.includes(repo.id) ? repo : null;
+        return repo && hub.isWhisperDownloadSource(repo.id) && !defaults.includes(repo.id) ? repo : null;
       },
       verify: async (repo) => {
         const listing = await this._listHuggingFaceWhisperFiles(event, repo.id);
@@ -2271,7 +2273,7 @@ class IPCHandlers {
     if (!hub.isValidRepoId(repoId) || !hub.isValidFilePath(filePath)) {
       return { success: false, code: "INVALID_FILE", error: "Invalid Hugging Face file" };
     }
-    if (!hub.isTrustedPublisher(repoId)) {
+    if (!hub.isWhisperDownloadSource(repoId)) {
       return {
         success: false,
         code: "UNTRUSTED_PUBLISHER",

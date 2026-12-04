@@ -385,3 +385,30 @@ test("a Hub page answer must be a list", async () => {
   assert.deepEqual(page, { items: [1], next: null, invalidNext: false });
   assert.equal(new URL(urls[0]).searchParams.get("cursor"), "YQ==");
 });
+
+test("a Whisper mirror can only offer the byte-identical official Turbo Q5 file", () => {
+  const hub = require("../../src/helpers/huggingFaceWhisperHub");
+  const registry = require("../../src/models/modelRegistryData.json").whisperModels;
+  const id = "VoiceScribe/whisper-large-v3-turbo-whispercpp";
+  const pinnedHash = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2";
+  const turbo = "ggml-large-v3-turbo-q5_0.bin";
+  const repo = {
+    id,
+    sha: "a".repeat(40),
+    siblings: [
+      { rfilename: turbo, lfs: { sha256: pinnedHash } },
+      { rfilename: "ggml-base.bin", lfs: { sha256: pinnedHash } },
+    ],
+  };
+  assert.equal(hub.isTrustedPublisher(id), false);
+  assert.equal(hub.isWhisperDownloadSource(id), true);
+  assert.deepEqual(
+    hub
+      .parseRepoFiles(repo, registry)
+      .files.filter((f) => f.downloadable)
+      .map((f) => f.path),
+    [turbo]
+  );
+  repo.siblings[0].lfs.sha256 = "b".repeat(64);
+  assert.ok(hub.parseRepoFiles(repo, registry).files.every((f) => !f.downloadable));
+});

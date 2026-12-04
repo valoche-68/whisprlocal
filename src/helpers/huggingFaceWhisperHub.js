@@ -5,14 +5,23 @@
 //
 // Only .bin files are listed as installable. GGUF files are counted but never installable
 // here: whisper.cpp loads GGML only, and GGUF goes to llama-server (local LLM / translation).
-// Downloads are limited to the registry's trusted Hugging Face publishers, the same list
-// that guards catalog downloads (registryDownloadTrust.js); other repos can be opened on the
-// Hub, downloaded by the user and brought in with Import.
+// Downloads are limited to trusted publishers and individually verified mirrors.
 const crypto = require("node:crypto");
 const { TRUSTED_HF_PUBLISHERS } = require("./registryDownloadTrust");
 
 const HUB_ORIGIN = "https://huggingface.co";
 const DEFAULT_WHISPER_REPOS = Object.freeze(["ggerganov/whisper.cpp"]);
+// These mirrors are approved for this file only. Its SHA-256 matches ggerganov/whisper.cpp
+// at revision 5359861c739e955e79d9a303bcbc70fb988958b1.
+const TURBO_Q5_FILE = "ggml-large-v3-turbo-q5_0.bin";
+const TURBO_Q5_SHA256 = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2";
+const WHISPER_MIRRORS = new Set([
+  "VoiceScribe/whisper-large-v3-turbo-whispercpp",
+  "Nicolassuez/whisper.cpp",
+]);
+const isWhisperMirror = (repo) => WHISPER_MIRRORS.has(repo);
+const isWhisperDownloadSource = (repo) => isTrustedPublisher(repo) || isWhisperMirror(repo);
+
 const MAX_SEARCH_RESULTS = 20;
 const MAX_QUERY_LENGTH = 80;
 const MAX_FILES = 200;
@@ -546,7 +555,11 @@ function parseRepoFiles(raw, whisperModels = {}, installedSizes = new Set()) {
     if (guess.status === "unsupported") reason = guess.reason;
     else if (!sha256 || !SHA256.test(sha256)) reason = "unverifiable";
     else if (slot && !sizeMatches) reason = "variant";
-    else if (!trusted) reason = "untrusted";
+    else if (
+      !trusted &&
+      !(isWhisperMirror(raw.id) && filePath === TURBO_Q5_FILE && sha256 === TURBO_Q5_SHA256)
+    )
+      reason = "untrusted";
     files.push({
       path: filePath,
       sizeBytes,
@@ -575,6 +588,8 @@ function parseRepoFiles(raw, whisperModels = {}, installedSizes = new Set()) {
 module.exports = {
   HUB_ORIGIN,
   DEFAULT_WHISPER_REPOS,
+  WHISPER_MIRRORS,
+  isWhisperDownloadSource,
   isValidRepoId,
   isValidFilePath,
   isTrustedPublisher,

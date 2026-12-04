@@ -7231,6 +7231,7 @@
     "serverToken": "Server token (optional)"
   },
   "huggingFaceBrowser": {
+    "piperCatalog": "Piper voice catalogue",
     "open": "Browse models",
     "placeholder": "Model name, repository or Hugging Face link",
     "loadingResults": "Searching Hugging Face…",

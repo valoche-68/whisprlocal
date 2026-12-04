@@ -404,6 +404,17 @@ export interface HuggingFaceWhisperBrowserProps {
   testIdPrefix?: string;
 }
 
+function voiceModelLabel(filePath: string): string {
+  const name =
+    filePath
+      .split("/")
+      .pop()
+      ?.replace(/\.onnx$/i, "") ?? filePath;
+  const match = /^[a-z]{2,3}_[a-z]{2}-(.+)-(?:x_low|low|medium|high)$/i.exec(name);
+  if (!match) return name;
+  return match[1].replace(/[_-]/g, " ").replace(/^./, (letter) => letter.toLocaleUpperCase());
+}
+
 function formatBytes(bytes: number | null | undefined): string {
   if (!bytes || bytes <= 0) return "";
   if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
@@ -1657,7 +1668,12 @@ export default function HuggingFaceWhisperBrowser({
                   {(visibleRepos ?? []).map((repo) => {
                     const selected = listing?.repo === repo.id;
                     const [owner, ...rest] = repo.id.split("/");
-                    const name = rest.join("/") || owner;
+                    const name =
+                      kind === "voice" && repo.id === "rhasspy/piper-voices"
+                        ? t("huggingFaceBrowser.piperCatalog", {
+                            defaultValue: "Piper voice catalogue",
+                          })
+                        : rest.join("/") || owner;
                     const downloads = formatCount(repo.downloads);
                     const likes = formatCount(repo.likes);
                     const updated = formatDate(repo.lastModified);
@@ -1860,7 +1876,11 @@ export default function HuggingFaceWhisperBrowser({
                       {t("transcription.huggingFace.back", { defaultValue: "Back to results" })}
                     </Button>
                     <h3 className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
-                      {listing.repo}
+                      {kind === "voice" && listing.repo === "rhasspy/piper-voices"
+                        ? t("huggingFaceBrowser.piperCatalog", {
+                            defaultValue: "Piper voice catalogue",
+                          })
+                        : listing.repo}
                     </h3>
                     {hubUrl && (
                       <Button
@@ -1935,8 +1955,10 @@ export default function HuggingFaceWhisperBrowser({
                             !listing.revision ||
                             downloading.revision === listing.revision);
                         const highlighted = highlightPath === file.path;
+                        const isVoice = kind === "voice";
+                        const label = isVoice ? voiceModelLabel(file.path) : file.path;
                         const detail = [
-                          slotName,
+                          isVoice ? file.path.split("/").pop() : slotName,
                           formatBytes(file.sizeBytes),
                           reasonText(file.reason),
                         ]
@@ -1955,8 +1977,14 @@ export default function HuggingFaceWhisperBrowser({
                           >
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5">
-                                <span className="truncate font-mono text-foreground">
-                                  {file.path}
+                                <span
+                                  className={cn(
+                                    "truncate text-foreground",
+                                    !isVoice && "font-mono"
+                                  )}
+                                  title={file.path}
+                                >
+                                  {label}
                                 </span>
                                 <LanguageBadges languages={[file.language]} />
                               </div>

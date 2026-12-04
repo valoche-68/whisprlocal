@@ -7259,6 +7259,7 @@
     "serverToken": "Jeton du serveur (facultatif)"
   },
   "huggingFaceBrowser": {
+    "piperCatalog": "Catalogue des voix Piper",
     "open": "Explorer les modèles",
     "placeholder": "Nom du modèle, dépôt ou lien Hugging Face",
     "loadingResults": "Recherche sur Hugging Face…",

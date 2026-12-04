@@ -79,6 +79,7 @@ export function ModelCard({
   const styles = COLOR_CONFIG[colorScheme];
   const isLocalMode = Boolean(onDownload);
   const isDownloaded = model.isDownloaded;
+  const isActive = isSelected && (!isLocalMode || isDownloaded);
   const isDownloading = model.isDownloading;
   const modelIsCancelling = model.isCancelling ?? false;
   const isLegacy = Boolean(model.legacy);
@@ -92,12 +93,12 @@ export function ModelCard({
 
   const getStatusDotClass = () => {
     if (!isLocalMode) {
-      return isSelected
+      return isActive
         ? "bg-primary shadow-[0_0_6px_oklch(0.62_0.22_260/0.6)]"
         : "bg-muted-foreground/30";
     }
     if (isDownloaded) {
-      return isSelected
+      return isActive
         ? "bg-primary shadow-[0_0_6px_oklch(0.62_0.22_260/0.6)]"
         : "bg-success shadow-[0_0_4px_rgba(34,197,94,0.5)]";
     }
@@ -119,7 +120,7 @@ export function ModelCard({
       }
       aria-disabled={isLegacy || isBlocked || undefined}
       className={`relative w-full p-2 rounded-md border text-start transition-colors duration-200 group overflow-hidden ${
-        isSelected && !isBlocked
+        isActive && !isBlocked
           ? styles.selected
           : isLegacy || isBlocked
             ? LEGACY_CARD_CLASS
@@ -129,7 +130,7 @@ export function ModelCard({
       <div className="flex items-center gap-1.5">
         <div
           className={`w-1.5 h-1.5 rounded-full shrink-0 ${getStatusDotClass()} ${
-            isSelected && isDownloaded
+            isActive && isDownloaded
               ? "animate-[pulse-glow_2s_ease-in-out_infinite]"
               : isDownloading
                 ? "animate-[spinner-rotate_1s_linear_infinite]"
@@ -197,7 +198,7 @@ export function ModelCard({
         )}
 
         <div className="ms-auto flex items-center gap-1.5 shrink-0">
-          {isSelected && !isBlocked && (
+          {isActive && !isBlocked && (
             <span className="text-xs font-medium text-primary px-2 py-0.5 bg-primary/10 rounded-sm">
               {t("common.active")}
             </span>

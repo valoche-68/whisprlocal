@@ -1,27 +1,64 @@
 const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
 const { app, net } = require("electron");
 const updates = require("./archiveUpdates.cjs");
+
+function managedInstallationBase(executable) {
+  const versions = path.dirname(path.dirname(executable));
+  if (path.basename(versions) !== "versions") return null;
+  const base = path.dirname(versions);
+  try {
+    const marker = JSON.parse(fs.readFileSync(path.join(base, "install.json"), "utf8"));
+    return marker?.format === "unpacked" ? base : null;
+  } catch {
+    return null;
+  }
+}
+
+function isDebianExecutable(executable) {
+  if (!executable) return false;
+  try {
+    // dpkg records installed paths, so match the running binary, not a package
+    // elsewhere on the machine or the launcher symlink used to start the app.
+    const name = path.basename(executable);
+    const directory = path.dirname(executable);
+    return fs
+      .readFileSync("/var/lib/dpkg/info/whisprlocal.list", "utf8")
+      .split("\n")
+      .some((entry) => {
+        if (entry === executable) return true;
+        if (!path.isAbsolute(entry) || path.basename(entry) !== name) return false;
+        // Resolve parent aliases such as a symlinked /opt without following the binary.
+        try {
+          return fs.realpathSync(path.dirname(entry)) === directory;
+        } catch {
+          return false;
+        }
+      });
+  } catch {
+    return false;
+  }
+}
+
 class LinuxUpdateBackend extends EventEmitter {
   constructor() {
     super();
     this.autoInstallOnAppQuit = false;
     this.isApplying = false;
     app.on("before-quit", () => {
-      if (this.autoInstallOnAppQuit && this.staged && !this.deb && !this.isApplying)
+      if (this.autoInstallOnAppQuit && this.staged && this.isManaged && !this.isApplying)
         this.launchApplier();
     });
-    this.isManaged = false;
-    const candidate = path.resolve(path.dirname(process.execPath), "../..");
-    if (fs.existsSync(path.join(candidate, "install.json"))) {
-      this.base = candidate;
-      this.isManaged = true;
+    try {
+      this.executable = fs.realpathSync(process.execPath);
+    } catch {
+      this.executable = null;
     }
-    // A separately installed Debian package must not redirect updates for the
-    // managed user installation that is actually running.
-    this.deb = !this.isManaged && fs.existsSync("/var/lib/dpkg/info/whisprlocal.list");
+    this.base = this.executable ? managedInstallationBase(this.executable) : null;
+    this.isManaged = this.base !== null;
+    this.deb = !this.isManaged && isDebianExecutable(this.executable);
   }
   setFeedURL() {}
   async checkForUpdates() {
@@ -65,7 +102,10 @@ class LinuxUpdateBackend extends EventEmitter {
   quitAndInstall() {
     if (!this.staged) throw new Error("No staged update");
     if (this.deb) {
-      const { execFile } = require("node:child_process");
+      if (!isDebianExecutable(this.executable))
+        throw new Error(
+          "The running executable is no longer listed in the WhisprLocal Debian package"
+        );
       execFile("pkexec", ["/usr/bin/dpkg", "-i", this.staged], (err) => {
         if (err) this.emit("error", err);
         else {
@@ -75,6 +115,7 @@ class LinuxUpdateBackend extends EventEmitter {
       });
       return;
     }
+    if (!this.isManaged) throw new Error("This installation does not support automatic updates");
     this.launchApplier();
     app.quit();
   }

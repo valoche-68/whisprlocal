@@ -219,18 +219,20 @@ export default function LocalAccessibility({
 
   useEffect(() => {
     let active = true;
+    let receivedStatus = false;
     const remove = window.electronAPI?.onAccessibilityStatus?.(
       (state, settings, shortcutAvailable) => {
-        if (active) setSnapshot({ state, settings, shortcutAvailable });
+        if (!active) return;
+        receivedStatus = true;
+        setSnapshot({ state, settings, shortcutAvailable });
       }
     );
     request<Snapshot>("get")
       .then((data) => {
-        if (!active) return;
-        setSnapshot(data);
+        if (active && !receivedStatus) setSnapshot(data);
       })
       .catch((reason) => {
-        if (active) setError(reason.message);
+        if (active && !receivedStatus) setError(reason.message);
       });
     const handleModelsChanged = () => {
       if (!suppressSelfModelEventRef.current) refreshModels();
@@ -526,11 +528,13 @@ export default function LocalAccessibility({
       )}
       {!settingsOnly && !captions && (
         <>
-          <p className="text-sm text-muted-foreground">
-            {t("accessibility.selectHint", {
-              shortcut: formatHotkeyLabel(settings.shortcut),
-            })}
-          </p>
+          {enabled && (
+            <p className="text-sm text-muted-foreground">
+              {snapshot.shortcutAvailable
+                ? t("accessibility.selectHint", { shortcut: formatHotkeyLabel(settings.shortcut) })
+                : t("accessibility.speechShortcutUnavailable")}
+            </p>
+          )}
           <Field label={t("accessibility.text")}>
             <Textarea
               value={text}

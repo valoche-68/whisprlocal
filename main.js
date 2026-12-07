@@ -615,9 +615,10 @@ async function startApp() {
   resetWhisperGpuFailureOnUpgrade(environmentManager);
   registerSidecars();
   trayManager = new TrayManager();
+  let accessibility;
   if (process.platform === "linux") {
     try {
-      const disposeAccessibility = await require("./src/local/accessibility.cjs").installAccessibility({
+      accessibility = await require("./src/local/accessibility.cjs").installAccessibility({
         windowManager,
         selectionManager,
         whisperManager,
@@ -633,7 +634,7 @@ async function startApp() {
         },
         livePolicy: () => ipcHandlers.effectivePolicyManager.getCurrent(),
       });
-      sidecarRegistry.register("accessibility", disposeAccessibility);
+      sidecarRegistry.register("accessibility", accessibility.dispose);
     } catch (error) {
       console.error("Local accessibility initialization failed:", error.message);
     }
@@ -818,6 +819,13 @@ async function startApp() {
       "meeting"
     );
     hotkeyManager.notifyRestoreFailures(savedMeetingKey, result);
+  }
+
+  // The KDE startup path does not emit "hotkey-loaded".
+  if (accessibility) {
+    void accessibility.restoreShortcut().catch((error) =>
+      debugLogger.warn("Failed to restore read-aloud shortcut", { error: error.message }, "hotkey")
+    );
   }
 
   ipcMain.handle("register-meeting-hotkey", async (_event, hotkey) => {

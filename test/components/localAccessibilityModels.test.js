@@ -1092,6 +1092,43 @@ test("LocalAccessibility: embedded Hub browser install and removal refresh voice
   assert.deepEqual(saveCalls, []);
 });
 
+test("read-aloud stays enabled when shortcut registration fails and an older snapshot arrives", async (t) => {
+  const initialSnapshot = createDeferred();
+  const spoken = [];
+  let onStatus;
+  happyWindow.electronAPI = {
+    accessibilityAction: async (action, ...args) => {
+      if (action === "get") return initialSnapshot.promise;
+      if (action === "read") spoken.push(args[0]);
+      return { data: null };
+    },
+    onAccessibilityStatus: (listener) => {
+      onStatus = listener;
+      return () => {};
+    },
+  };
+  const view = await mount(t, React.createElement(LocalAccessibility, { mode: "speech" }));
+  await ui.act(() => onStatus(DEFAULT_STATE, DEFAULT_SETTINGS, false));
+  await ui.act(() =>
+    initialSnapshot.resolve({
+      data: {
+        state: DEFAULT_STATE,
+        settings: { ...DEFAULT_SETTINGS, speechEnabled: false },
+        shortcutAvailable: false,
+      },
+    })
+  );
+  assert.match(text(view.container), /global shortcut is unavailable/i);
+  assert.doesNotMatch(text(view.container), /enable this feature/i);
+  await ui.typeText(view.$("textarea"), "Bonjour.");
+  const read = view.$$("button").find((button) => text(button) === "Read aloud");
+  assert.equal(read.disabled, false);
+  await ui.click(read);
+  assert.deepEqual(spoken, ["Bonjour."]);
+  await ui.act(() => onStatus(DEFAULT_STATE, DEFAULT_SETTINGS, true));
+  assert.doesNotMatch(text(view.container), /global shortcut is unavailable/i);
+});
+
 test("scoped accessibility i18n keys exist in en and fr with matching {{name}} interpolation", () => {
   const en = require("../../src/locales/en/translation.json").accessibility;
   const fr = require("../../src/locales/fr/translation.json").accessibility;

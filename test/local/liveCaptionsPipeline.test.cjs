@@ -226,6 +226,13 @@ test("audio segmenter adapts to consumer backlog, coalesces short queued segment
 test("accessibility startCaptions skips LLM for same-language (explicit & auto), uses fast no-think inference, preserves 5s release and Piper", async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wl-captions-test-"));
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  fs.writeFileSync(
+    path.join(tmpDir, "accessibility.json"),
+    JSON.stringify({ speechEnabled: true, shortcut: "Control+Alt+W" })
+  );
+  const kdeReady = Promise.withResolvers();
+  const registeredReadAloud = [];
+  let shortcutConflict = false;
 
   const accessibilityPath = require.resolve("../../src/local/accessibility.cjs");
   delete require.cache[accessibilityPath];
@@ -371,7 +378,8 @@ test("accessibility startCaptions skips LLM for same-language (explicit & auto),
     if (request === "../helpers/modelManagerBridge") return fakeCatalog;
     if (request === "./liveAudio.cjs") return fakeLiveAudio;
     if (request === "./accessibilityModels.cjs") return fakeAccessibilityModels;
-    if (request === "../helpers/ipcSender") return { isFromWindow: () => true };
+    if (request === "../helpers/ipcSender")
+      return { isFromWindow: (event, win) => Boolean(win && event.window === win) };
     if (request === "../helpers/dragManager")
       return class {
         async stopWindowDrag() {}
@@ -391,10 +399,20 @@ test("accessibility startCaptions skips LLM for same-language (explicit & auto),
       isDestroyed: () => false,
       webContents: { isDestroyed: () => false, send: () => {} },
     };
-    dispose = await installAccessibility({
+    const accessibility = await installAccessibility({
       windowManager: {
         controlPanelWindow,
-        hotkeyManager: { once: () => {}, removeListener: () => {} },
+        hotkeyManager: {
+          useKDE: true,
+          registrationReady: kdeReady.promise,
+          kdeManager: {
+            registerKeybinding: async (shortcut, slot) => {
+              registeredReadAloud.push({ shortcut, slot });
+              return shortcutConflict ? "conflict" : true;
+            },
+            unregisterKeybinding: async () => {},
+          },
+        },
         loadWindowContent: async () => {},
       },
       selectionManager: { readLinuxSelectionOnly: async () => "" },
@@ -404,13 +422,27 @@ test("accessibility startCaptions skips LLM for same-language (explicit & auto),
       vulkan: null,
       livePolicy: () => ({ success: true, managed: false }),
     });
+    dispose = accessibility.dispose;
 
     // 5-second idle release is preserved on both Whisper and Llama
     assert.deepEqual(whisperIdleTimeouts, [5]);
     assert.equal(llamaOptions[0].idleTimeoutMs, 5000);
 
     const invoke = (action, ...args) =>
-      ipcHandlers.get("accessibility-action")({}, action, ...args);
+      ipcHandlers.get("accessibility-action")({ window: controlPanelWindow }, action, ...args);
+
+    // KDE never emits "hotkey-loaded" on success. Restore the enabled shortcut once ready.
+    const restored = accessibility.restoreShortcut();
+    const beforeReady = await invoke("get");
+    const registrationsBeforeReady = [...registeredReadAloud];
+    kdeReady.resolve();
+    await restored;
+    assert.equal(beforeReady.data.settings.speechEnabled, true);
+    assert.equal(beforeReady.data.shortcutAvailable, false);
+    assert.deepEqual(registrationsBeforeReady, []);
+    await accessibility.restoreShortcut();
+    assert.deepEqual(registeredReadAloud, [{ shortcut: "Control+Alt+W", slot: "readAloud" }]);
+    assert.equal((await invoke("get")).data.shortcutAvailable, true);
 
     // 1. Auto -> FR: Whisper reports French -> skip LLM completely
     const saveRes = await invoke("save", {
@@ -474,7 +506,22 @@ test("accessibility startCaptions skips LLM for same-language (explicit & auto),
     assert.equal(spoken.length, 1);
     assert.equal(spoken[0].text, "Bonjour tout le monde.");
     assert.equal(spoken[0].opts.voiceId, "fr_FR-siwis-medium");
+
+    await invoke("save", { speechEnabled: false });
+    shortcutConflict = true;
+    assert.equal((await invoke("save", { speechEnabled: true })).data.speechEnabled, true);
+    assert.equal((await invoke("get")).data.shortcutAvailable, false);
+    assert.equal(
+      (await invoke("save", { speechSource: "fr", speechTarget: "original" })).data.speechTarget,
+      "original"
+    );
+    const forcedShortcut = await invoke("save", { shortcut: "Control+Alt+T" });
+    assert.match(forcedShortcut.error, /could not be registered/);
+    assert.equal((await invoke("get")).data.settings.shortcut, "Control+Alt+W");
+    await invoke("read", "Le raccourci est facultatif.");
+    assert.equal(spoken.at(-1).text, "Le raccourci est facultatif.");
   } finally {
+    kdeReady.resolve();
     await dispose?.();
     Module._load = origLoad;
     delete require.cache[accessibilityPath];

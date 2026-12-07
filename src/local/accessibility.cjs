@@ -561,10 +561,13 @@ async function installAccessibility({
       assertLocalAllowed();
       const previous = settings;
       const next = preferences({ ...settings, ...patch });
-      if (next.speechEnabled && (next.shortcut !== previous.shortcut || !registeredShortcut)) {
+      const shortcutChanged = next.shortcut !== previous.shortcut;
+      if (next.speechEnabled && (shortcutChanged || !registeredShortcut)) {
+        if (hotkeys.useKDE) await hotkeys.registrationReady;
         settings = next;
         await registerShortcut();
-        if (!registeredShortcut) {
+        // A conflict must not disable manual reading or block unrelated settings.
+        if (shortcutChanged && !registeredShortcut) {
           settings = previous;
           await registerShortcut();
           throw new Error("This shortcut could not be registered. Pick another one.");
@@ -600,7 +603,7 @@ async function installAccessibility({
         ].some((key) => next[key] !== previous[key])
       )
         await stopCaptions();
-      publish({});
+      publish(next.speechEnabled === previous.speechEnabled ? {} : { speechError: "" });
       return settings;
     });
     saving = own.catch(() => {});
@@ -828,16 +831,19 @@ async function installAccessibility({
     toggle: () => (captionRunning() ? stopCaptions() : startCaptions()),
   });
   const restoreShortcut = () => {
-    const pending = saving.then(registerShortcut).then(() => publish({}));
+    const pending = saving.then(async () => {
+      if (hotkeys.useKDE) await hotkeys.registrationReady;
+      if (settings.speechEnabled && !registeredShortcut) await registerShortcut();
+      publish({});
+    });
     saving = pending.catch(() => {});
+    return pending;
   };
-  hotkeys.once("hotkey-loaded", restoreShortcut);
 
-  return async () => {
+  const dispose = async () => {
     trayManager?.setCaptionActions(null);
     ipcMain.removeHandler("accessibility-action");
     ipcMain.removeListener("caption-overlay-control", onOverlayControl);
-    hotkeys.removeListener("hotkey-loaded", restoreShortcut);
     speaking?.abort();
     await saving;
     await releaseShortcut();
@@ -845,6 +851,7 @@ async function installAccessibility({
     await Promise.allSettled([stopCaptions(), llama.stop(), models.dispose()]);
     await translationQueue;
   };
+  return { restoreShortcut, dispose };
 }
 
 module.exports = { installAccessibility, preferences };

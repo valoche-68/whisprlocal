@@ -556,6 +556,15 @@ async function installAccessibility({
     }
   }
 
+  async function waitForKdeShortcuts() {
+    if (!hotkeys.useKDE) return;
+    try {
+      await hotkeys.registrationReady;
+    } catch (error) {
+      debugLogger.warn("KDE shortcut initialization failed", { error: error.message }, "hotkey");
+    }
+  }
+
   async function save(patch, enginePath) {
     const own = saving.then(async () => {
       assertLocalAllowed();
@@ -563,13 +572,14 @@ async function installAccessibility({
       const next = preferences({ ...settings, ...patch });
       const shortcutChanged = next.shortcut !== previous.shortcut;
       if (next.speechEnabled && (shortcutChanged || !registeredShortcut)) {
-        if (hotkeys.useKDE) await hotkeys.registrationReady;
+        await waitForKdeShortcuts();
         settings = next;
         await registerShortcut();
         // A conflict must not disable manual reading or block unrelated settings.
         if (shortcutChanged && !registeredShortcut) {
           settings = previous;
           await registerShortcut();
+          publish({});
           throw new Error("This shortcut could not be registered. Pick another one.");
         }
       }
@@ -584,6 +594,7 @@ async function installAccessibility({
         await fs.rm(temp, { force: true });
         settings = previous;
         await registerShortcut();
+        publish({});
         throw error;
       }
       settings = next;
@@ -603,7 +614,11 @@ async function installAccessibility({
         ].some((key) => next[key] !== previous[key])
       )
         await stopCaptions();
-      publish(next.speechEnabled === previous.speechEnabled ? {} : { speechError: "" });
+      if (next.speechEnabled !== previous.speechEnabled) {
+        publish({ speechError: "", speech: state.speech === "error" ? "idle" : state.speech });
+      } else {
+        publish({});
+      }
       return settings;
     });
     saving = own.catch(() => {});
@@ -832,7 +847,7 @@ async function installAccessibility({
   });
   const restoreShortcut = () => {
     const pending = saving.then(async () => {
-      if (hotkeys.useKDE) await hotkeys.registrationReady;
+      await waitForKdeShortcuts();
       if (settings.speechEnabled && !registeredShortcut) await registerShortcut();
       publish({});
     });

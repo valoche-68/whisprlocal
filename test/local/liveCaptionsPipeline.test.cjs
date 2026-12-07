@@ -233,6 +233,18 @@ test("accessibility startCaptions skips LLM for same-language (explicit & auto),
   const kdeReady = Promise.withResolvers();
   const registeredReadAloud = [];
   let shortcutConflict = false;
+  const hotkeyManager = {
+    useKDE: true,
+    registrationReady: kdeReady.promise,
+    kdeManager: {
+      registerKeybinding: async (shortcut, slot) => {
+        registeredReadAloud.push({ shortcut, slot });
+        return shortcutConflict ? "conflict" : true;
+      },
+      unregisterKeybinding: async () => {},
+    },
+  };
+  const shortcutUpdates = [];
 
   const accessibilityPath = require.resolve("../../src/local/accessibility.cjs");
   delete require.cache[accessibilityPath];
@@ -397,22 +409,15 @@ test("accessibility startCaptions skips LLM for same-language (explicit & auto),
     const { installAccessibility } = require(accessibilityPath);
     const controlPanelWindow = {
       isDestroyed: () => false,
-      webContents: { isDestroyed: () => false, send: () => {} },
+      webContents: {
+        isDestroyed: () => false,
+        send: (_channel, _state, _settings, available) => shortcutUpdates.push(available),
+      },
     };
     const accessibility = await installAccessibility({
       windowManager: {
         controlPanelWindow,
-        hotkeyManager: {
-          useKDE: true,
-          registrationReady: kdeReady.promise,
-          kdeManager: {
-            registerKeybinding: async (shortcut, slot) => {
-              registeredReadAloud.push({ shortcut, slot });
-              return shortcutConflict ? "conflict" : true;
-            },
-            unregisterKeybinding: async () => {},
-          },
-        },
+        hotkeyManager,
         loadWindowContent: async () => {},
       },
       selectionManager: { readLinuxSelectionOnly: async () => "" },
@@ -507,17 +512,25 @@ test("accessibility startCaptions skips LLM for same-language (explicit & auto),
     assert.equal(spoken[0].text, "Bonjour tout le monde.");
     assert.equal(spoken[0].opts.voiceId, "fr_FR-siwis-medium");
 
-    await invoke("save", { speechEnabled: false });
     shortcutConflict = true;
+    const forcedShortcut = await invoke("save", { shortcut: "Control+Alt+T" });
+    assert.match(forcedShortcut.error, /could not be registered/);
+    assert.equal((await invoke("get")).data.settings.shortcut, "Control+Alt+W");
+    assert.equal(shortcutUpdates.at(-1), false);
+
+    await invoke("read", "");
+    assert.equal((await invoke("get")).data.state.speech, "error");
+    await invoke("save", { speechEnabled: false });
+    hotkeyManager.registrationReady = Promise.reject(new Error("KDE startup rejected"));
     assert.equal((await invoke("save", { speechEnabled: true })).data.speechEnabled, true);
-    assert.equal((await invoke("get")).data.shortcutAvailable, false);
+    const reenabled = (await invoke("get")).data;
+    assert.equal(reenabled.shortcutAvailable, false);
+    assert.equal(reenabled.state.speech, "idle");
+    assert.equal(reenabled.state.speechError, "");
     assert.equal(
       (await invoke("save", { speechSource: "fr", speechTarget: "original" })).data.speechTarget,
       "original"
     );
-    const forcedShortcut = await invoke("save", { shortcut: "Control+Alt+T" });
-    assert.match(forcedShortcut.error, /could not be registered/);
-    assert.equal((await invoke("get")).data.settings.shortcut, "Control+Alt+W");
     await invoke("read", "Le raccourci est facultatif.");
     assert.equal(spoken.at(-1).text, "Le raccourci est facultatif.");
   } finally {

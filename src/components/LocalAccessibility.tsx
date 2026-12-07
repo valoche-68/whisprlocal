@@ -224,6 +224,14 @@ export default function LocalAccessibility({
       (state, settings, shortcutAvailable) => {
         if (!active) return;
         receivedStatus = true;
+        const previous = snapshotRef.current;
+        if (
+          !previous ||
+          (captions
+            ? !previous.settings.captionsEnabled && settings.captionsEnabled
+            : !previous.settings.speechEnabled && settings.speechEnabled)
+        )
+          setError("");
         setSnapshot({ state, settings, shortcutAvailable });
       }
     );
@@ -250,7 +258,7 @@ export default function LocalAccessibility({
       window.removeEventListener("focus", handleModelsChanged);
       remove?.();
     };
-  }, [settingsOnly, refreshModels]);
+  }, [captions, settingsOnly, refreshModels]);
 
   async function perform(task: string, action: () => Promise<unknown>) {
     setPending(task);

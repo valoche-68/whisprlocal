@@ -176,7 +176,7 @@ async function install(t, { managed = false } = {}) {
   let dispose;
   try {
     const { installAccessibility } = require(accessibilityPath);
-    dispose = await installAccessibility({
+    const accessibility = await installAccessibility({
       windowManager: {
         controlPanelWindow: {
           isDestroyed: () => false,
@@ -203,6 +203,7 @@ async function install(t, { managed = false } = {}) {
       vulkan: null,
       livePolicy: () => ({ success: true, managed }),
     });
+    dispose = accessibility.dispose;
   } finally {
     Module._load = origLoad;
     delete require.cache[accessibilityPath];

@@ -556,17 +556,30 @@ async function installAccessibility({
     }
   }
 
+  async function waitForKdeShortcuts() {
+    if (!hotkeys.useKDE) return;
+    try {
+      await hotkeys.registrationReady;
+    } catch (error) {
+      debugLogger.warn("KDE shortcut initialization failed", { error: error.message }, "hotkey");
+    }
+  }
+
   async function save(patch, enginePath) {
     const own = saving.then(async () => {
       assertLocalAllowed();
       const previous = settings;
       const next = preferences({ ...settings, ...patch });
-      if (next.speechEnabled && (next.shortcut !== previous.shortcut || !registeredShortcut)) {
+      const shortcutChanged = next.shortcut !== previous.shortcut;
+      if (next.speechEnabled && (shortcutChanged || !registeredShortcut)) {
+        await waitForKdeShortcuts();
         settings = next;
         await registerShortcut();
-        if (!registeredShortcut) {
+        // A conflict must not disable manual reading or block unrelated settings.
+        if (shortcutChanged && !registeredShortcut) {
           settings = previous;
           await registerShortcut();
+          publish({});
           throw new Error("This shortcut could not be registered. Pick another one.");
         }
       }
@@ -581,6 +594,7 @@ async function installAccessibility({
         await fs.rm(temp, { force: true });
         settings = previous;
         await registerShortcut();
+        publish({});
         throw error;
       }
       settings = next;
@@ -600,7 +614,11 @@ async function installAccessibility({
         ].some((key) => next[key] !== previous[key])
       )
         await stopCaptions();
-      publish({});
+      if (next.speechEnabled !== previous.speechEnabled) {
+        publish({ speechError: "", speech: state.speech === "error" ? "idle" : state.speech });
+      } else {
+        publish({});
+      }
       return settings;
     });
     saving = own.catch(() => {});
@@ -828,16 +846,19 @@ async function installAccessibility({
     toggle: () => (captionRunning() ? stopCaptions() : startCaptions()),
   });
   const restoreShortcut = () => {
-    const pending = saving.then(registerShortcut).then(() => publish({}));
+    const pending = saving.then(async () => {
+      await waitForKdeShortcuts();
+      if (settings.speechEnabled && !registeredShortcut) await registerShortcut();
+      publish({});
+    });
     saving = pending.catch(() => {});
+    return pending;
   };
-  hotkeys.once("hotkey-loaded", restoreShortcut);
 
-  return async () => {
+  const dispose = async () => {
     trayManager?.setCaptionActions(null);
     ipcMain.removeHandler("accessibility-action");
     ipcMain.removeListener("caption-overlay-control", onOverlayControl);
-    hotkeys.removeListener("hotkey-loaded", restoreShortcut);
     speaking?.abort();
     await saving;
     await releaseShortcut();
@@ -845,6 +866,7 @@ async function installAccessibility({
     await Promise.allSettled([stopCaptions(), llama.stop(), models.dispose()]);
     await translationQueue;
   };
+  return { restoreShortcut, dispose };
 }
 
 module.exports = { installAccessibility, preferences };

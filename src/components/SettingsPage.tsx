@@ -1486,14 +1486,18 @@ export default function SettingsPage({
   useEffect(() => {
     if (activeSection !== "hotkeys" || !window.electronAPI?.accessibilityAction) return;
     let active = true;
+    let receivedStatus = false;
     const remove = window.electronAPI.onAccessibilityStatus?.((_state, settings) => {
-      if (active) setReadAloudShortcut(settings.shortcut);
+      if (!active) return;
+      receivedStatus = true;
+      setReadAloudShortcut(settings.shortcut);
     });
     void window.electronAPI.accessibilityAction("get").then(
       (response) => {
         const settings = (response?.data as { settings?: { shortcut?: string } } | undefined)
           ?.settings;
-        if (active && settings?.shortcut) setReadAloudShortcut(settings.shortcut);
+        if (active && !receivedStatus && settings?.shortcut)
+          setReadAloudShortcut(settings.shortcut);
       },
       () => {}
     );

@@ -219,18 +219,28 @@ export default function LocalAccessibility({
 
   useEffect(() => {
     let active = true;
+    let receivedStatus = false;
     const remove = window.electronAPI?.onAccessibilityStatus?.(
       (state, settings, shortcutAvailable) => {
-        if (active) setSnapshot({ state, settings, shortcutAvailable });
+        if (!active) return;
+        receivedStatus = true;
+        const previous = snapshotRef.current;
+        if (
+          !previous ||
+          (captions
+            ? !previous.settings.captionsEnabled && settings.captionsEnabled
+            : !previous.settings.speechEnabled && settings.speechEnabled)
+        )
+          setError("");
+        setSnapshot({ state, settings, shortcutAvailable });
       }
     );
     request<Snapshot>("get")
       .then((data) => {
-        if (!active) return;
-        setSnapshot(data);
+        if (active && !receivedStatus) setSnapshot(data);
       })
       .catch((reason) => {
-        if (active) setError(reason.message);
+        if (active && !receivedStatus) setError(reason.message);
       });
     const handleModelsChanged = () => {
       if (!suppressSelfModelEventRef.current) refreshModels();
@@ -248,7 +258,7 @@ export default function LocalAccessibility({
       window.removeEventListener("focus", handleModelsChanged);
       remove?.();
     };
-  }, [settingsOnly, refreshModels]);
+  }, [captions, settingsOnly, refreshModels]);
 
   async function perform(task: string, action: () => Promise<unknown>) {
     setPending(task);
@@ -526,11 +536,13 @@ export default function LocalAccessibility({
       )}
       {!settingsOnly && !captions && (
         <>
-          <p className="text-sm text-muted-foreground">
-            {t("accessibility.selectHint", {
-              shortcut: formatHotkeyLabel(settings.shortcut),
-            })}
-          </p>
+          {enabled && (
+            <p className="text-sm text-muted-foreground">
+              {snapshot.shortcutAvailable
+                ? t("accessibility.selectHint", { shortcut: formatHotkeyLabel(settings.shortcut) })
+                : t("accessibility.speechShortcutUnavailable")}
+            </p>
+          )}
           <Field label={t("accessibility.text")}>
             <Textarea
               value={text}

@@ -1,5 +1,9 @@
 const fs = require("node:fs");
 const { spawnSync } = require("node:child_process");
+const catalogCheck = spawnSync(process.execPath, ["scripts/sync-model-registry.mjs", "--check"], {
+  stdio: "inherit",
+});
+if (catalogCheck.status !== 0) process.exit(catalogCheck.status ?? 1);
 const files = fs
   .readdirSync("test/helpers")
   .filter((f) =>

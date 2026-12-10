@@ -91,7 +91,7 @@ const reasoningEffortShape = {
 };
 const thinkingLevelShape = { level: z.enum(["minimal", "low"]) };
 const thinkingBudgetShape = { budget: z.number().int().min(0).max(1000000) };
-const organizationShape = { id: z.enum(["oruk", "nvidia", "cohere"]), name: text };
+const organizationShape = { id: z.enum(["openwhispr", "oruk", "nvidia", "cohere"]), name: text };
 const cloudModel = {
   ...lifecycle,
   id,

@@ -2,6 +2,12 @@
 
 The repository retains OpenWhispr's history but is an independent regular GitHub repository. `upstream.json` pins the source version, tag and commit. WhisprLocal's own version belongs to `package.json` and follows a separate release sequence.
 
+## WhisprLocal 0.5.0
+
+This release reviews the desktop upstream through [OpenWhispr 1.12.5](https://github.com/OpenWhispr/openwhispr/releases/tag/v1.12.5). The upstream monitor reported conflicts. The release incorporates reviewed Linux fixes for keyboard Hold, Plasma panel placement, microphone downmix, Note editor formatting and the pinned Whisper engine. It also brings Ribbon 1 through sherpa-onnx and Text Edit through the local llama.cpp cleanup path. The default models and existing user profiles remain intact.
+
+The merge records the upstream review boundary. Its tree contains the selected changes, including the independent updater, read-aloud, captions and the Hugging Face model hub. Apple Neural Engine, mobile, workspace billing and hosted audio changes are outside the integration.
+
 `.github/workflows/upstream.yml` checks stable upstream releases hourly and on manual dispatch. A trusted script from the existing main branch imports the tag without executing its code. Only upstream's package-version metadata is normalized to the preceding upstream version before merging; this avoids changing the downstream identity and does not resolve source conflicts.
 
 A clean migration retains both histories, updates `upstream.json`, pushes `upstream/vX.Y.Z` and opens a draft pull request. A separate read-only job installs and tests the exact pushed commit without publication credentials. Passing checks make the PR ready for review while it still points to that commit. There is no automatic merge.

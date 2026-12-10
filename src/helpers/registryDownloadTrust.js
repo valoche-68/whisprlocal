@@ -28,12 +28,22 @@ const LOCATION_FIELDS = [
 ];
 const HASH_FIELDS = ["sha256", "draftSha256"];
 
-const publisherIsTrusted = (repo) => !repo || TRUSTED_HF_PUBLISHERS.has(repo.split("/")[0]);
+const WHISPRLOCAL_UPSTREAM_MODEL_REPOS = new Set([
+  "OpenWhispr/ribbon-1",
+  "OpenWhispr/openwhispr-text-edit-0.8b-GGUF",
+  "OpenWhispr/openwhispr-text-edit-2b-GGUF",
+  "OpenWhispr/openwhispr-text-edit-4b-GGUF",
+]);
+
+const publisherIsTrusted = (repo) =>
+  !repo ||
+  TRUSTED_HF_PUBLISHERS.has(repo.split("/")[0]) ||
+  WHISPRLOCAL_UPSTREAM_MODEL_REPOS.has(repo);
 
 function urlIsTrusted(value) {
   if (!value) return true;
   const url = new URL(value);
-  return url.hostname !== "huggingface.co" || publisherIsTrusted(url.pathname.slice(1));
+  return url.hostname !== "huggingface.co" || publisherIsTrusted(url.pathname.slice(1).split("/").slice(0, 2).join("/"));
 }
 
 function isTrusted(model, shipped) {

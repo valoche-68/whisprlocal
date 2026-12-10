@@ -1628,6 +1628,8 @@ export default function SettingsPage({
     isUsingNativeShortcut,
     isUsingHyprland,
     hyprlandConfigStatus,
+    gnomeHoldReleaseKey,
+    gnomeHoldInputAccessDenied,
     pushToTalkUnavailableReason,
     linuxInputAccessDenied,
   } = useHotkeyModeInfo("settings", dictationKey);
@@ -3244,6 +3246,16 @@ EOF`,
                         pushDisabledReason={pushToTalkUnavailableReason ?? undefined}
                       />
                     </div>
+                    {activationMode === "push" && gnomeHoldReleaseKey && (
+                      <p className="mt-2 text-xs text-muted-foreground">
+                        <BidiInterpolatedText
+                          text={t("settingsPage.general.hotkey.gnomeHoldReleaseHint", {
+                            key: BIDI_VALUE_TOKEN,
+                          })}
+                          value={formatHotkeyLabel(gnomeHoldReleaseKey)}
+                        />
+                      </p>
+                    )}
                     {/* Denied input access gets the setup box below instead. */}
                     {pushToTalkUnavailableReason && !linuxInputAccessDenied && (
                       <p className="mt-2 text-xs text-muted-foreground">
@@ -3256,6 +3268,9 @@ EOF`,
                           isAvailable={!linuxInputAccessDenied && linuxPttAvailable}
                         />
                       )}
+                    {activationMode === "push" && gnomeHoldInputAccessDenied && (
+                      <LinuxPttSetupInfo isAvailable={false} releaseOrder />
+                    )}
                   </SettingsPanelRow>
                 )}
               </SettingsPanel>

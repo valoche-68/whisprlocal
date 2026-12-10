@@ -127,6 +127,7 @@
       "holdNeedsReleaseKey": "Hold-to-talk needs a key macOS can see you release: Globe, a right-side key like Right Option, or a shortcut with a modifier. Tap works with any key.",
       "holdNeedsRegularKey": "To use Hold, add a regular key to the shortcut, such as Control+Alt+Space. Your desktop can't report holding modifier keys alone.",
       "holdNeedsGnomePortal": "To use Hold, GNOME needs its global shortcuts portal, which comes with GNOME 48 and newer. Tap works without it.",
+      "holdKeyNotRecognized": "To use Hold, choose another shortcut: OpenWhispr's key listener doesn't recognize a key in \"{{hotkey}}\". Tap works with it.",
       "registrationFailed": "Could not register \"{{hotkey}}\". It may be in use by another application.",
       "windowsKeyListenerMissing": "\"{{hotkey}}\" needs the Windows key listener, which this install is missing. Choose a shortcut with a regular key.",
       "updateFailedCheckFormat": "Failed to update hotkey to \"{{hotkey}}\". Check the format is valid.",
@@ -2840,6 +2841,9 @@
       },
       "hotkey": {
         "activationMode": "Activation Mode",
+        "gnomeHoldReleaseHint": "If recording doesn't stop when you let go, release {{key}} before the other keys.",
+        "gnomeHoldSetupTitle": "Recording can stop in any key order",
+        "gnomeHoldSetupDescription": "With access to keyboard input devices, recording stops whichever key you release first.",
         "description": "The key combination that starts and stops voice dictation",
         "resetToDefault": "Reset to {{hotkey}}",
         "title": "Dictation Hotkey",
@@ -3633,6 +3637,7 @@
         "cohere_transcribe_03_2026": "Most accurate local ASR (5.42% avg WER, 14 languages). No auto language detection"
       },
       "parakeet": {
+        "ribbon_1": "OpenWhispr's fast 25-language speech model, trained for dictation and spoken code",
         "parakeet_tdt_0_6b_v3": "Fast multilingual ASR with auto language detection (25 languages)",
         "parakeet_unified_en_0_6b": "English-only ASR with state-of-the-art accuracy (5.91% avg WER)",
         "nemotron_speech_streaming_en_0_6b": "English streaming ASR from NVIDIA Nemotron",
@@ -3756,6 +3761,9 @@
         "vertex_gemini_4_argon": "Google's frontier reasoning model via Vertex"
       },
       "local": {
+        "openwhispr_text_edit_0_8b_v1_q8_0": "OpenWhispr's fastest cleanup model, trained for dictation",
+        "openwhispr_text_edit_2b_v1_q4_k_m": "OpenWhispr's balanced cleanup model, trained for dictation",
+        "openwhispr_text_edit_4b_v1_q4_k_m": "OpenWhispr's most accurate cleanup model, trained for dictation",
         "qwen_qwen3_5_9b_q4_k_m": "Powerful hybrid model",
         "qwen_qwen3_5_4b_q4_k_m": "Balanced Qwen3.5 for general use",
         "qwen_qwen3_5_2b_q4_k_m": "Small Qwen3.5 for quick tasks",

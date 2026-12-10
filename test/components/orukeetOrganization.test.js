@@ -49,6 +49,26 @@ test("all three model pickers restore the Oruk tab from the persisted Orukeet ch
   }
 });
 
+test("all three model pickers restore the OpenWhispr tab from a persisted Ribbon choice", async (t) => {
+  const vite = await renderer(t);
+  const { default: Picker } = await vite.ssrLoadModule("/components/TranscriptionModelPicker.tsx");
+  for (const transcriptionContext of ["dictation", "upload", "meeting"]) {
+    const markup = await render(
+      vite,
+      React.createElement(Picker, {
+        transcriptionContext,
+        selectedLocalProvider: "nvidia",
+        selectedLocalModel: "openwhispr-ribbon-1",
+        useLocalWhisper: true,
+        onLocalModelSelect: noop,
+        onModeChange: noop,
+      })
+    );
+    assert.match(markup, />Ribbon 1</, transcriptionContext);
+    assert.doesNotMatch(markup, />Parakeet TDT/, transcriptionContext);
+  }
+});
+
 test("a saved stock Parakeet choice opens NVIDIA while retaining Oruk as a selectable organization", async (t) => {
   const vite = await renderer(t);
   const { default: Picker } = await vite.ssrLoadModule("/components/TranscriptionModelPicker.tsx");

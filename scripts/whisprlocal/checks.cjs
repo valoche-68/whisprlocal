@@ -34,7 +34,27 @@ files.push(
   "test/components/whisperModelImportPicker.test.js",
   "test/components/notesOnboardingLocal.test.js",
   "test/components/backgroundModelDownloadTray.test.js",
-  "test/components/localOffInstalledModels.test.js"
+  "test/components/localOffInstalledModels.test.js",
+  "test/components/richTextEditorBlocks.test.js",
+  "test/helpers/plasmaWorkAreas.test.js",
+  "test/helpers/linuxKeyListenerHotkey.test.js",
+  "test/helpers/linuxKeyListenerRelease.test.js",
+  "test/helpers/hotkeyModeInfoIpc.test.js",
+  "test/helpers/hotkeyActivationMode.test.js",
+  "test/helpers/hotkeyStartup.test.js",
+  "test/helpers/linuxHotkeyRefusalRenderer.test.js",
+  "test/helpers/linuxKeyManager.test.js",
+  "test/helpers/pushToTalkForceStop.test.js",
+  "test/helpers/markdownToPlainText.test.js",
+  "test/helpers/audioManagerPcmTapLifecycle.test.js",
+  "test/helpers/audioManagerPipelineOptions.test.js",
+  "test/scripts/downloadWhisperCpp.test.js",
+  "test/helpers/llamaPromptLookup.test.js",
+  "test/components/orukeetOrganization.test.js",
+  "test/config/cleanupPromptProfiles.test.js",
+  "test/services/localCleanupPromptProfile.test.js",
+  "test/utils/cleanupOutput.test.js",
+  "test/utils/splitAtSentenceEnds.test.js"
 );
 const os = require("node:os");
 const path = require("node:path");

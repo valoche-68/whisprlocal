@@ -3083,6 +3083,8 @@ declare global {
       setHotkeyListeningMode?: (enabled: boolean) => Promise<{ success: boolean }>;
       getHotkeyModeInfo?: (hotkey?: string) => Promise<{
         isUsingGnome: boolean;
+        gnomeHoldReleaseKey?: string | null;
+        gnomeHoldInputAccessDenied?: boolean;
         isUsingHyprland: boolean;
         isUsingKDE: boolean;
         isUsingNativeShortcut: boolean;
@@ -3124,8 +3126,12 @@ declare global {
         callback: (data: { hotkey: string; error: string; suggestions: string[] }) => void
       ) => () => void;
       onApiKeyUpdated?: (callback: (storeKey: string) => void) => () => void;
-      onSettingUpdated?: (callback: (data: { key: string; value: unknown }) => void) => () => void;
+      onSettingUpdated?: (
+        callback: (data: { key: string; value: unknown; persist?: boolean }) => void
+      ) => () => void;
       onDictationKeyActive?: (callback: (key: string) => void) => () => void;
+      onLinuxHotkeyUnrecognized?: (callback: (hotkey: string) => void) => () => void;
+      takeLinuxHotkeyRefusals?: () => Promise<{ hotkey: string; error: string }[]>;
       onLinuxPttPermissionDenied?: (callback: () => void) => () => void;
 
       // Settings shortcut (Cmd+, / Ctrl+,)

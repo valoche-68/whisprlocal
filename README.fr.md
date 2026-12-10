@@ -6,7 +6,7 @@
 
 > Projet indépendant, **sans affiliation avec OpenWhispr, Gizmo Labs ou OpenAI**, sans approbation ni exploitation par ces organisations. Whisper est un modèle initialement publié par OpenAI ; son utilisation ne crée aucune affiliation.
 
-La version **0.3.0** du projet repose sur **OpenWhispr 1.12.2**. Le tag et le commit amont figurent dans [`upstream.json`](upstream.json).
+WhisprLocal **0.5.0** intègre une sélection de changements Linux et locaux jusqu’à **OpenWhispr 1.12.5**. Consultez les [notes d’intégration](docs/UPSTREAM.md) et la référence amont dans [`upstream.json`](upstream.json).
 
 ## La même interface, centrée sur le local
 

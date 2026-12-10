@@ -33,6 +33,7 @@ const PARAKEET_PREFERRED_ORDER = Object.freeze([
   "parakeet-tdt-110m-en",
   "nemotron-speech-streaming-en-0.6b",
   "orukeet-v0.1.0",
+  "openwhispr-ribbon-1",
   "cohere-transcribe-03-2026",
 ]);
 

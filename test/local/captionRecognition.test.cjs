@@ -94,6 +94,14 @@ function createFakeManagers({
   return { calls, whisperManager, parakeetManager, captionWhisper, captionParakeet };
 }
 
+test("Ribbon 1 is discoverable in captions through the Linux Sherpa backend", () => {
+  const ribbon = resolveRecognitionModel("openwhispr-ribbon-1");
+  assert.equal(ribbon.provider, "OpenWhispr");
+  assert.equal(ribbon.engine, "parakeet");
+  assert.equal(ribbon.runtime, "offline");
+  assert.ok(ribbon.supportedLanguages.includes("fr"));
+});
+
 test("catalog preserves all Whisper IDs and exposes Sherpa/Parakeet and Orukeet models distinctly", () => {
   const catalog = listRecognitionCatalog();
   const ids = getRecognitionModelIds();

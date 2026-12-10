@@ -122,7 +122,11 @@ function startupHoldCheck(windowManager, { writes = [], notifications = [] } = {
   assert.notEqual(recheck, -1);
   const fn = main.slice(start, main.indexOf("\n}\n", recheck) + 3);
   return vm.runInNewContext(`(async () => {${fn}\nawait checkStartupHold();})()`, {
-    windowManager,
+    windowManager: {
+      resetWindowsPushState() {},
+      reconcileNativeKeyListeners() {},
+      ...windowManager,
+    },
     environmentManager: { saveActivationMode: (mode) => writes.push(mode) },
     debugLogger: { warn() {} },
     BrowserWindow: {
@@ -202,6 +206,7 @@ for (const backend of ["Hyprland", "GNOME", "KDE"]) {
     const { writes, notifications } = await startWithSavedHold(f, "tap");
     assert.equal(f.cache._cachedActivationMode, "tap");
     assert.equal(notifications.length, 1);
+    assert.equal(notifications[0][1].persist, false);
     assert.deepEqual(writes, [], "the saved Hold is retried next launch");
     // GNOME cannot bind a modifier-only key, so it falls back to F8 in Tap.
     const registered = backend === "GNOME" ? "F8" : "Control+Alt";
@@ -396,7 +401,7 @@ test("startup Tap fallback preserves the saved preference when registration fail
         once() {},
         isUsingNativeShortcut: () => true,
         getSavedDictationHotkey: async () => "Scrolllock",
-        supportsPushToTalk: () => false,
+        getHoldFailure: () => ({ error: "unavailable" }),
       },
       setActivationModeCache: async () => false,
     },
@@ -419,9 +424,9 @@ test("startup checks the registered hotkey when no desktop backend delays it", a
         isUsingNativeShortcut: () => false,
         getSavedDictationHotkey: async () => "Control+Shift+Space",
         getCurrentHotkey: () => "F8",
-        supportsPushToTalk: (hotkey) => {
+        getHoldFailure: (hotkey) => {
           checked.push(hotkey);
-          return hotkey !== "F8";
+          return hotkey === "F8" ? { error: "unavailable" } : null;
         },
       },
       setActivationModeCache: async () => true,

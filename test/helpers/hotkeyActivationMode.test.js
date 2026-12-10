@@ -99,7 +99,7 @@ test("linux Hold reports the generic message when the listener binary is missing
     assert.equal(manager.supportsPushToTalk("F8"), false);
     assert.equal(
       manager.getPushToTalkUnavailableReason("F8"),
-      "OpenWhispr's key listener isn't available."
+      "WhisprLocal's key listener isn't available."
     );
   });
 });
@@ -114,6 +114,47 @@ test("linux Hold stays available when the listener can run, or when nothing prob
     const unprobed = new HotkeyManager();
     unprobed.isInitialized = true;
     assert.equal(unprobed.supportsPushToTalk("F8"), true);
+  });
+});
+
+// Once the listener has refused a hotkey, the probe answers for that hotkey:
+// Hold names it and still works with others, and Hold won't take it either.
+test("linux Hold names a hotkey the listener refused and keeps the others", async () => {
+  await withPlatform("linux", async () => {
+    const manager = new HotkeyManager();
+    manager.isInitialized = true;
+    manager.activationMode = "push";
+    manager.currentHotkey = "F8";
+    manager.nativeListenerProbe = (hotkey) =>
+      hotkey === "Control+Plus"
+        ? { available: false, reason: "unrecognized_key" }
+        : { available: true };
+
+    assert.equal(manager.supportsPushToTalk("Control+Plus"), false);
+    assert.match(manager.getPushToTalkUnavailableReason("Control+Plus"), /"Control\+Plus"/);
+    assert.equal(manager.supportsPushToTalk("F8"), true);
+
+    const result = await manager.updateHotkey("Control+Plus", () => undefined);
+    assert.equal(result.success, false);
+    assert.match(result.message, /doesn't recognize a key/);
+    assert.equal(manager.currentHotkey, "F8");
+
+    const callback = () => undefined;
+    const alternate = await manager.updateHotkey("F8,Control+Plus", callback);
+    assert.equal(alternate.success, false);
+    assert.match(alternate.message, /"Control\+Plus"/);
+    assert.deepEqual(manager.getSlotHotkeys("dictation"), ["F8"]);
+
+    // Tap can register both with Electron. Returning to Hold must name the
+    // unavailable alternate and leave those Tap bindings in place.
+    await manager.setActivationMode("tap");
+    assert.equal(manager.setupShortcuts("F8,Control+Plus", callback).success, true);
+    const failures = [];
+    manager.notifyHotkeyFailure = (key) => failures.push(key);
+    assert.equal(await manager.setActivationMode("push"), false);
+    assert.equal(manager.activationMode, "tap");
+    assert.deepEqual(failures, ["Control+Plus"]);
+    assert.deepEqual(manager.getSlotHotkeys("dictation"), ["F8", "Control+Plus"]);
   });
 });
 
@@ -235,7 +276,7 @@ test("Windows refuses listener-only hotkeys when the key listener is missing", a
     assert.equal(manager.supportsPushToTalk("F8"), false);
     assert.equal(
       manager.getPushToTalkUnavailableReason("F8"),
-      "OpenWhispr's key listener isn't available."
+      "WhisprLocal's key listener isn't available."
     );
     assert.equal(await manager.setActivationMode("push"), false);
     assert.equal(manager.getEffectiveDefaultHotkey(), "F8");

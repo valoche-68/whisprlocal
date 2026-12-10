@@ -127,6 +127,7 @@
       "holdNeedsReleaseKey": "Maintenir pour parler nécessite une touche dont macOS détecte le relâchement : Globe, une touche droite comme Option droite, ou un raccourci avec modificateur. Appuyer fonctionne avec n’importe quelle touche.",
       "holdNeedsRegularKey": "Pour utiliser le mode Maintenir, ajoutez une touche normale au raccourci, par exemple Control+Alt+Space. Votre bureau ne peut pas signaler le maintien de touches de modification seules.",
       "holdNeedsGnomePortal": "Pour utiliser le mode Maintenir, GNOME a besoin de son portail de raccourcis globaux, inclus à partir de GNOME 48. Le mode Appui fonctionne sans lui.",
+      "holdKeyNotRecognized": "Pour utiliser le mode Maintenir, choisissez un autre raccourci : l'écouteur de touches d'OpenWhispr ne reconnaît pas une touche de \"{{hotkey}}\". Le mode Appui fonctionne avec lui.",
       "registrationFailed": "Impossible d'enregistrer \"{{hotkey}}\". Il est peut-être utilisé par une autre application.",
       "windowsKeyListenerMissing": "\"{{hotkey}}\" nécessite l'écouteur de touches Windows, absent de cette installation. Choisissez un raccourci avec une touche classique.",
       "updateFailedCheckFormat": "Impossible de mettre à jour le raccourci vers \"{{hotkey}}\". Vérifiez que le format est valide.",
@@ -2846,6 +2847,9 @@
       },
       "hotkey": {
         "activationMode": "Mode d'activation",
+        "gnomeHoldReleaseHint": "Si l'enregistrement ne s'arrête pas quand vous relâchez les touches, relâchez d'abord {{key}}.",
+        "gnomeHoldSetupTitle": "L'enregistrement peut s'arrêter quel que soit l'ordre des touches",
+        "gnomeHoldSetupDescription": "Avec l'accès aux périphériques de saisie clavier, l'enregistrement s'arrête quelle que soit la touche relâchée en premier.",
         "description": "La combinaison de touches qui démarre et arrête la dictée vocale",
         "resetToDefault": "Réinitialiser à {{hotkey}}",
         "title": "Raccourci de dictée",
@@ -3640,6 +3644,7 @@
         "cohere_transcribe_03_2026": "ASR local le plus précis (5,42 % WER moyen, 14 langues). Pas de détection automatique de la langue"
       },
       "parakeet": {
+        "ribbon_1": "Le modèle vocal rapide d'OpenWhispr en 25 langues, entraîné pour la dictée et le code dicté",
         "parakeet_tdt_0_6b_v3": "ASR multilingue rapide avec détection automatique de langue (25 langues)",
         "parakeet_unified_en_0_6b": "ASR anglais uniquement avec précision de pointe (5,91 % WER moyen)",
         "nemotron_speech_streaming_en_0_6b": "ASR anglais en streaming de NVIDIA Nemotron",
@@ -3763,6 +3768,9 @@
         "vertex_gemini_4_argon": "Le modèle de raisonnement de pointe de Google via Vertex"
       },
       "local": {
+        "openwhispr_text_edit_0_8b_v1_q8_0": "Le modèle de nettoyage le plus rapide d'OpenWhispr, entraîné pour la dictée",
+        "openwhispr_text_edit_2b_v1_q4_k_m": "Le modèle de nettoyage équilibré d'OpenWhispr, entraîné pour la dictée",
+        "openwhispr_text_edit_4b_v1_q4_k_m": "Le modèle de nettoyage le plus précis d'OpenWhispr, entraîné pour la dictée",
         "qwen_qwen3_5_9b_q4_k_m": "Modèle hybride puissant",
         "qwen_qwen3_5_4b_q4_k_m": "Qwen3.5 équilibré pour usage général",
         "qwen_qwen3_5_2b_q4_k_m": "Qwen3.5 compact pour tâches rapides",

@@ -946,6 +946,7 @@
     }
   },
   "transcription": {
+    "selectedLanguageUnsupported": "{{model}} ne prend pas en charge les langues suivantes : {{languages}}. Choisis un modèle compatible ou change la langue de dictée.",
     "huggingFace": {
       "title": "Rechercher sur Hugging Face",
       "description": "Recherche des fichiers publics whisper.cpp GGML (.bin) et installe les variantes compatibles proposées par les éditeurs pris en charge. La recherche fonctionne sans compte.",

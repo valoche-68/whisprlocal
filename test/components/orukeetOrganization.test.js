@@ -11,8 +11,9 @@ const {
 } = require("../lib/rendererTestHarness");
 
 const noop = () => {};
-async function renderer(t) {
+async function renderer(t, initialStorage = {}) {
   installBrowserGlobals(t, {
+    initialStorage,
     window: { location: { search: "" }, electronAPI: { getPlatform: () => "darwin" } },
   });
   return createRendererServer(t, {
@@ -67,6 +68,26 @@ test("all three model pickers restore the OpenWhispr tab from a persisted Ribbon
     assert.match(markup, />Ribbon 1</, transcriptionContext);
     assert.doesNotMatch(markup, />Parakeet TDT/, transcriptionContext);
   }
+});
+
+test("dictation settings warn only when the selected local model lacks the language", async (t) => {
+  const vite = await renderer(t, { preferredLanguage: "ja" });
+  const { default: Picker } = await vite.ssrLoadModule("/components/TranscriptionModelPicker.tsx");
+  const props = { useLocalWhisper: true, onLocalModelSelect: noop, onModeChange: noop };
+  const ribbon = { selectedLocalProvider: "nvidia", selectedLocalModel: "openwhispr-ribbon-1" };
+  const warning = /Ribbon 1 does not support Japanese/;
+  assert.match(await render(vite, React.createElement(Picker, { ...props, ...ribbon })), warning);
+  assert.doesNotMatch(
+    await render(
+      vite,
+      React.createElement(Picker, { ...props, ...ribbon, transcriptionContext: "upload" })
+    ),
+    warning
+  );
+  assert.doesNotMatch(
+    await render(vite, React.createElement(Picker, { ...props, selectedLocalModel: "turbo" })),
+    warning
+  );
 });
 
 test("a saved stock Parakeet choice opens NVIDIA while retaining Oruk as a selectable organization", async (t) => {

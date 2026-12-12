@@ -81,6 +81,11 @@ import {
   type ProviderConnectionConfig,
 } from "../hooks/useConnectionAutoCheck";
 import { getCachedPlatform } from "../utils/platform";
+import {
+  formatLanguageList,
+  getUnsupportedSpeechLanguages,
+  WHISPER_LANGUAGES,
+} from "../utils/languageSupport";
 import { pickWhisperGpuBackend } from "../utils/whisperGpuPack";
 import logger from "../utils/logger";
 import type { ParakeetCheckResult, WhisperModelImportResult } from "../types/electron";
@@ -611,6 +616,25 @@ export default function TranscriptionModelPicker({
   const setCustomTranscriptionApiKey = useSettingsStore((s) => s.setCustomTranscriptionApiKey);
   const isSignedIn = useSettingsStore((s) => s.isSignedIn);
   const effectiveLocal = mode === "local" ? true : mode === "cloud" ? false : useLocalWhisper;
+  const preferredLanguage = useSettingsStore((state) => state.preferredLanguage);
+  const spokenLanguages = useSettingsStore((state) => state.spokenLanguages);
+  const uiLanguage = useSettingsStore((state) => state.uiLanguage);
+  const selectedSherpaModel = isSherpaLocalProvider(selectedLocalProvider)
+    ? getRegistryData().parakeetModels[selectedLocalModel]
+    : undefined;
+  const supportedLanguages =
+    selectedLocalProvider === "whisper" && WHISPER_MODEL_INFO[selectedLocalModel]
+      ? WHISPER_LANGUAGES
+      : selectedSherpaModel?.supportedLanguages?.length
+        ? new Set(selectedSherpaModel.supportedLanguages)
+        : null;
+  const unsupportedLanguages =
+    effectiveLocal &&
+    variant === "settings" &&
+    transcriptionContext === "dictation" &&
+    supportedLanguages
+      ? getUnsupportedSpeechLanguages(supportedLanguages, preferredLanguage, spokenLanguages)
+      : [];
   const [localModels, setLocalModels] = useState<LocalModel[]>([]);
   const [parakeetModels, setParakeetModels] = useState<LocalModel[]>([]);
   const [parakeetCapability, setParakeetCapability] = useState<ParakeetCheckResult | null>(null);
@@ -2154,6 +2178,14 @@ export default function TranscriptionModelPicker({
               </div>
             )}
 
+          {unsupportedLanguages.length > 0 && (
+            <p role="status" className="text-xs text-warning">
+              {t("transcription.selectedLanguageUnsupported", {
+                model: selectedSherpaModel?.name ?? WHISPER_MODEL_INFO[selectedLocalModel]?.name,
+                languages: formatLanguageList(unsupportedLanguages, uiLanguage),
+              })}
+            </p>
+          )}
           <div>
             {internalLocalProvider === "whisper" && renderLocalModels()}
             {usesParakeetManager(internalLocalProvider) && renderParakeetModels()}

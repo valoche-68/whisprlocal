@@ -88,9 +88,9 @@
       "description": "OpenWhispr's fast 25-language speech model, trained for dictation and spoken code",
       "descriptionKey": "models.descriptions.parakeet.ribbon_1",
       "minAppVersion": "1.12.5",
-      "size": "509MB",
-      "sizeMb": 508.5324,
-      "expectedSizeBytes": 508532411,
+      "size": "508MB",
+      "sizeMb": 508.476137,
+      "expectedSizeBytes": 508476137,
       "language": "multilingual",
       "supportedLanguages": [
         "bg",
@@ -119,12 +119,12 @@
         "ru",
         "uk"
       ],
-      "downloadUrl": "https://huggingface.co/OpenWhispr/ribbon-1/resolve/ba14e13d579ab6c5966abcd178a82bf4487cad90/onnx/sherpa-onnx-ribbon-1-int8.tar.bz2",
-      "extractDir": "sherpa-onnx-ribbon-1-int8",
+      "downloadUrl": "https://huggingface.co/OpenWhispr/ribbon-1/resolve/54e728bc1eaa755c71c825240fd751088f534d08/onnx/sherpa-onnx-ribbon-1-clean-hybrid-int8.tar.bz2",
+      "extractDir": "sherpa-onnx-ribbon-1-clean-hybrid-int8",
       "runtime": "offline",
       "sherpaModelType": "nemo_transducer",
       "recommended": true,
-      "sha256": "903f8f3e2c96fb60d6916c4d4c85bbc1ec3d9eef9d887f6fb766761bd3b58695",
+      "sha256": "a54417bd25b97572cf54699f306ad8e3cbddd0d3fb33dbc5ef271eb912e9e44e",
       "license": "AGPL-3.0",
       "modelCardUrl": "https://huggingface.co/OpenWhispr/ribbon-1",
       "organization": {

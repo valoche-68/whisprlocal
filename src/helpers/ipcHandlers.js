@@ -6,6 +6,7 @@ const {
   listRunnableLocalModels,
 } = require("../models/registryData.js");
 const { isLocalModelPolicyRefusal, runLocalModelOperation } = require("./localModelPolicyGate");
+const { transcribeWithDictionary } = require("./localWhisperDictionary");
 const { rememberInstalledModel } = require("./installedModels");
 const { createAccessibilityModels } = require("../local/accessibilityModels.cjs");
 const { detectWhisperSlotFromFile } = require("./whisperGgmlHeader");
@@ -1106,11 +1107,12 @@ class IPCHandlers {
       const audioBuffer = fs.readFileSync(filePath);
       const result = isSherpaLocalProvider(options.provider)
         ? await this.parakeetManager.transcribeLocalParakeet(audioBuffer, { ...options, signal })
-        : await this.whisperManager.transcribeLocalWhisper(audioBuffer, {
-            ...options,
-            ...this._resolveWhisperVadOptions("noteRecording"),
-            signal,
-          });
+        : await transcribeWithDictionary(
+            this.whisperManager,
+            audioBuffer,
+            { ...options, ...this._resolveWhisperVadOptions("noteRecording"), signal },
+            this._getDictionaryTiers()
+          );
       return controller.signal.aborted
         ? policyBlockedFailure(this.effectivePolicyManager.getCurrent())
         : result;
@@ -1355,16 +1357,22 @@ class IPCHandlers {
     return [...this._getPersonalDictionarySafe(), ...space, ...workspace];
   }
 
-  _getDictionaryHotwords() {
+  _getDictionaryTiers() {
     const personal = this._getPersonalDictionarySafe();
     const hints = this._dictionaryHotwordHints;
-    if (!hints || hints.accountId !== this.databaseManager.activeAccountId) return personal;
+    if (!hints || hints.accountId !== this.databaseManager.activeAccountId) {
+      return [personal, [], []];
+    }
     const { space, workspace, suppressedPersonal } = hints;
     return [
-      ...personal.filter((word) => !suppressedPersonal.has(dictionaryWordKey(word))),
-      ...space,
-      ...workspace,
+      personal.filter((word) => !suppressedPersonal.has(dictionaryWordKey(word))),
+      space,
+      workspace,
     ];
+  }
+
+  _getDictionaryHotwords() {
+    return this._getDictionaryTiers().flat();
   }
 
   _clearDictionaryHotwordHints() {
@@ -1504,7 +1512,7 @@ class IPCHandlers {
         this.parakeetManager.refreshHotwordsSoon();
 
         // Show the overlay so the toast is visible (it may have been hidden after dictation)
-        this.windowManager.showDictationPanel();
+        this.windowManager.showDictationPanel({ reposition: true, useLastTarget: true });
         broadcastToWindows("corrections-learned", corrections);
         debugLogger.debug("[AutoLearn] Saved corrections", { corrections });
       }
@@ -8588,6 +8596,7 @@ class IPCHandlers {
         const route = resolveTranscriptionRoute({
           settings: {
             transcriptionMode: mode,
+            useLocalWhisper: mode === "local",
             remoteTranscriptionUrl: settings.remoteTranscriptionUrl,
             remoteTranscriptionModel: settings.remoteTranscriptionModel,
           },
@@ -8626,12 +8635,12 @@ class IPCHandlers {
             });
           } else if (this.whisperManager?.serverManager?.isAvailable?.()) {
             const vadOptions = this._resolveWhisperVadOptions("noteRecording");
-            result = await this.whisperManager.transcribeLocalWhisper(buffer, {
-              model: settings.whisperModel,
-              language,
-              ...vadOptions,
-              signal,
-            });
+            result = await transcribeWithDictionary(
+              this.whisperManager,
+              buffer,
+              { model: settings.whisperModel, language, ...vadOptions, signal },
+              this._getDictionaryTiers()
+            );
           }
         }
 
@@ -10565,11 +10574,13 @@ class IPCHandlers {
           });
         } else {
           const vadOptions = this._resolveWhisperVadOptions("dictation");
-          result = await this.whisperManager.transcribeLocalWhisper(wav, {
-            model,
-            language,
-            ...vadOptions,
-          });
+          result = await transcribeWithDictionary(
+            this.whisperManager,
+            wav,
+            { model, language, ...vadOptions },
+            this._getDictionaryTiers(),
+            { onEcho: "discard" }
+          );
         }
 
         if (gen !== dictationPreviewGen) return;

@@ -2,6 +2,12 @@
 
 The repository retains OpenWhispr's history but is an independent regular GitHub repository. `upstream.json` pins the source version, tag and commit. WhisprLocal's own version belongs to `package.json` and follows a separate release sequence.
 
+## WhisprLocal 0.5.1
+
+The reviewed [OpenWhispr 1.12.6](https://github.com/OpenWhispr/openwhispr/releases/tag/v1.12.6) port brings Clean Mode Ribbon 1 for new downloads, the local Whisper dictionary and startup deadline fixes, a speech model compatibility notice, and Linux clipboard and monitor placement fixes. Existing Ribbon installations and model selections keep working. WhisprLocal retains its own updater, KDE shortcuts, live captions, Piper and local or self-hosted routes.
+
+The automatic merge reported conflicts across both local code and features outside this edition. The manual integration keeps the local code paths and leaves out the upstream Wayland shortcut rewrite, Cohere Transcribe 2's new ONNX runtime, hosted providers, and mobile.
+
 ## WhisprLocal 0.5.0
 
 This release reviews the desktop upstream through [OpenWhispr 1.12.5](https://github.com/OpenWhispr/openwhispr/releases/tag/v1.12.5). The upstream monitor reported conflicts. The release incorporates reviewed Linux fixes for keyboard Hold, Plasma panel placement, microphone downmix, Note editor formatting and the pinned Whisper engine. It also brings Ribbon 1 through sherpa-onnx and Text Edit through the local llama.cpp cleanup path. The default models and existing user profiles remain intact.

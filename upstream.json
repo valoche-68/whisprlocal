@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/OpenWhispr/openwhispr",
-  "version": "1.12.5",
-  "tag": "v1.12.5",
-  "commit": "05b962925cbcd67fa7bc8128a40ab4f5e969d114"
+  "version": "1.12.6",
+  "tag": "v1.12.6",
+  "commit": "5f6c3ae89318d8ab67d6d7c79106a2f70d760db3"
 }

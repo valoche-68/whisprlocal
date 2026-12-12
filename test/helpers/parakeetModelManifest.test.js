@@ -9,6 +9,7 @@ const registry = require("../../src/models/modelRegistryData.json");
 const { getRequiredModelFiles } = require("../../src/helpers/parakeetModelInfo");
 
 const MODEL = "orukeet-v0.1.0";
+const RIBBON = "openwhispr-ribbon-1";
 const info = registry.parakeetModels[MODEL];
 const manifest = {
   archive: path.posix.basename(new URL(info.downloadUrl).pathname),
@@ -21,7 +22,15 @@ const managerFile = path.resolve(__dirname, "../../src/helpers/parakeet.js");
 function setup(t, options = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "parakeet-manifest-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const calls = { downloads: [], manifests: [], events: [], errors: [], warms: 0, timeouts: [] };
+  const calls = {
+    downloads: [],
+    expectedDigests: [],
+    manifests: [],
+    events: [],
+    errors: [],
+    warms: 0,
+    timeouts: [],
+  };
   const realRequire = createRequire(managerFile);
   const timeout = new AbortController();
   let downloadControl;
@@ -46,7 +55,10 @@ function setup(t, options = {}) {
       },
     },
     "./modelDirUtils": { getModelsDirForService: () => root },
-    "./parakeetCapability": { assertParakeetSupported() {} },
+    "./parakeetCapability": {
+      assertParakeetSupported() {},
+      getParakeetCapability: () => ({ supported: true }),
+    },
     // The fixture isn't a real archive; these tests are about the manifest around it.
     "./modelArchiveIntegrity": { async validateModelArchive() {} },
     "./parakeetServer": class {
@@ -59,14 +71,21 @@ function setup(t, options = {}) {
       isAvailable() {
         return true;
       }
+      hasAnyWsBinary() {
+        return true;
+      }
+      getBinaryPath() {
+        return "sherpa-onnx-offline-ws";
+      }
       async startServer() {
         calls.warms++;
         calls.events.push("warm");
       }
     },
     "./downloadUtils": {
-      async downloadFile(url, target, { signal }) {
+      async downloadFile(url, target, { signal, expectedSha256 }) {
         calls.downloads.push(url);
+        calls.expectedDigests.push(expectedSha256);
         if (options.cancel) {
           signal.aborted = true;
           throw Object.assign(new Error("cancelled"), { isAbort: true });
@@ -86,6 +105,7 @@ function setup(t, options = {}) {
         return downloadControl;
       },
       createDownloadInProgressError: () => new Error("download already running"),
+      async cleanupStaleDownloads() {},
       checkDiskSpace: async () => ({ ok: true }),
       // Mirrors the real helper's contract (test/helpers/downloadUtils.test.js):
       // non-2xx rejects, otherwise the parsed body comes back.
@@ -161,6 +181,38 @@ test("Orukeet manifest is pinned beside its existing archive; other models are n
     Object.keys(registry.parakeetModels).filter((id) => registry.parakeetModels[id].manifestUrl),
     [MODEL]
   );
+});
+
+const ribbonSettings = { localTranscriptionProvider: "nvidia", parakeetModel: RIBBON };
+
+test("Ribbon Clean Mode downloads only when requested and skips download counting", async (t) => {
+  const h = setup(t, { model: RIBBON });
+  const ribbon = registry.parakeetModels[RIBBON];
+  await h.manager.initializeAtStartup(ribbonSettings);
+  assert.deepEqual(h.calls.events, []);
+
+  const result = await h.manager.downloadParakeetModel(RIBBON);
+  assert.equal(result.success, true);
+  assert.deepEqual(h.calls.downloads, [ribbon.downloadUrl]);
+  assert.deepEqual(h.calls.expectedDigests, [ribbon.sha256]);
+  assert.deepEqual(h.calls.events, ["downloaded", "extracted", "warm"]);
+  for (const file of getRequiredModelFiles(RIBBON))
+    assert.equal(fs.readFileSync(path.join(result.path, file), "utf8"), "model fixture");
+});
+
+test("startup and repeat download requests reuse an installed verbatim Ribbon model", async (t) => {
+  const h = setup(t, { model: RIBBON });
+  const modelPath = path.join(h.root, RIBBON);
+  fs.mkdirSync(modelPath);
+  for (const file of getRequiredModelFiles(RIBBON))
+    fs.writeFileSync(path.join(modelPath, file), "verbatim fixture");
+
+  await h.manager.initializeAtStartup(ribbonSettings);
+  const result = await h.manager.downloadParakeetModel(RIBBON);
+  assert.equal(result.path, modelPath);
+  assert.deepEqual(h.calls.events, ["warm"]);
+  for (const file of getRequiredModelFiles(RIBBON))
+    assert.equal(fs.readFileSync(path.join(modelPath, file), "utf8"), "verbatim fixture");
 });
 
 test("fresh install fetches one manifest after extraction and warmup, then saves optional provenance", async (t) => {

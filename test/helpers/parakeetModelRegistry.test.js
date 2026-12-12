@@ -128,3 +128,18 @@ test("Orukeet uses the existing Parakeet TDT v3 runtime and model layout", () =>
   );
   assert.equal(model.extractDir, "sherpa-onnx-orukeet-v0.1.0-int8");
 });
+
+test("Ribbon Clean Mode pins the hybrid archive for the existing offline NeMo runtime", () => {
+  const id = "openwhispr-ribbon-1";
+  const ribbon = modelData.parakeetModels[id];
+  assert.equal(
+    ribbon.downloadUrl,
+    "https://huggingface.co/OpenWhispr/ribbon-1/resolve/54e728bc1eaa755c71c825240fd751088f534d08/onnx/sherpa-onnx-ribbon-1-clean-hybrid-int8.tar.bz2"
+  );
+  assert.equal(ribbon.sha256, "a54417bd25b97572cf54699f306ad8e3cbddd0d3fb33dbc5ef271eb912e9e44e");
+  assert.equal(ribbon.expectedSizeBytes, 508_476_137);
+  assert.equal(ribbon.extractDir, "sherpa-onnx-ribbon-1-clean-hybrid-int8");
+  assert.equal(getModelRuntime(id), "offline");
+  assert.equal(getSherpaModelType(id), "nemo_transducer");
+  assert.deepEqual(getRequiredModelFiles(id), getRequiredModelFiles("parakeet-tdt-0.6b-v3"));
+});

@@ -897,14 +897,15 @@ class WhisperServerManager extends EventEmitter {
   }
 
   async waitForReady(getProcessInfo, timeoutMs = STARTUP_TIMEOUT_MS) {
-    const startTime = Date.now();
+    // Use elapsed time so a wall-clock correction cannot change the deadline.
+    const startTime = performance.now();
     let pollCount = 0;
 
     // Poll every 100ms during startup (faster than ongoing health checks at 5000ms)
     // This saves 0-400ms average vs 500ms polling
     const STARTUP_POLL_INTERVAL_MS = 100;
 
-    while (Date.now() - startTime < timeoutMs) {
+    while (performance.now() - startTime < timeoutMs) {
       if (this._stopRequested) {
         throw Object.assign(new Error("whisper-server startup interrupted by stop"), {
           isStopped: true,
@@ -923,7 +924,7 @@ class WhisperServerManager extends EventEmitter {
       if (await this.checkHealth()) {
         this.ready = true;
         debugLogger.debug("whisper-server ready", {
-          startupTimeMs: Date.now() - startTime,
+          startupTimeMs: Math.round(performance.now() - startTime),
           pollCount,
         });
         return;

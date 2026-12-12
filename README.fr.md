@@ -6,7 +6,7 @@
 
 > Projet indépendant, **sans affiliation avec OpenWhispr, Gizmo Labs ou OpenAI**, sans approbation ni exploitation par ces organisations. Whisper est un modèle initialement publié par OpenAI ; son utilisation ne crée aucune affiliation.
 
-WhisprLocal **0.5.1** intègre une sélection de changements Linux et locaux jusqu’à **OpenWhispr 1.12.6**. Consultez les [notes d’intégration](docs/UPSTREAM.md) et la référence amont dans [`upstream.json`](upstream.json).
+WhisprLocal **0.4.2** intègre une sélection de changements Linux et locaux jusqu’à **OpenWhispr 1.12.6**. Consultez les [notes d’intégration](docs/UPSTREAM.md) et la référence amont dans [`upstream.json`](upstream.json).
 
 ## La même interface, centrée sur le local
 

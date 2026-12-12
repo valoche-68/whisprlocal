@@ -6,7 +6,7 @@
 
 > WhisprLocal is an independent derivative. It is **not affiliated with, endorsed by, or operated by OpenWhispr, Gizmo Labs, or OpenAI**. Whisper is a model originally released by OpenAI; using it does not imply any affiliation.
 
-WhisprLocal **0.5.1** integrates selected Linux and local-mode changes through **OpenWhispr 1.12.6**. See the [integration notes](docs/UPSTREAM.md) and source pin in [`upstream.json`](upstream.json).
+WhisprLocal **0.4.2** integrates selected Linux and local-mode changes through **OpenWhispr 1.12.6**. See the [integration notes](docs/UPSTREAM.md) and source pin in [`upstream.json`](upstream.json).
 
 ## What stays familiar
 

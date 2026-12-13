@@ -417,7 +417,17 @@ async function installAccessibility({
             skipDecoderThresholds: true,
             signal: controller.signal,
           });
-          if (!result.success || controller.signal.aborted || speaking || !result.text) return;
+          if (controller.signal.aborted || speaking) return;
+          if (!result.success) {
+            if (result.code === "NO_SPEECH_DETECTED" || result.message === "No audio detected") {
+              return;
+            }
+            if (result.error || result.message || result.code) {
+              throw new Error(result.message || result.error || result.code);
+            }
+            return;
+          }
+          if (!result.text) return;
           const modelLanguage =
             readiness.model.language && readiness.model.language !== "multi"
               ? readiness.model.language
@@ -466,7 +476,7 @@ async function installAccessibility({
       if (!text.trim() || [...text].length > 6000) {
         throw new Error("Select between 1 and 6,000 characters.");
       }
-      const parts = text.match(/[^.!?\n]+[.!?]*|[^\s]/gu) ?? [text];
+      const parts = text.match(/[^.!?\n]+[.!?]*|\n+|[^\s]/gu) ?? [text];
       const chunks = [];
       for (const part of parts) {
         for (const segment of part.match(/[\s\S]{1,750}/gu) ?? []) {

@@ -29,26 +29,55 @@ async function main(args = process.argv.slice(2)) {
     );
     return;
   }
-  let name = args.shift();
-  if (!operations.some((o) => o.name === name)) name += "_" + args.shift();
-  const values = {};
+  // The documented commands can share a prefix, as in "history delete audio".
+  let operation;
+  let consumed = 0;
+  let prefix = "";
+  for (const [index, word] of args.entries()) {
+    prefix = prefix ? prefix + "_" + word : word;
+    const match = operations.find(({ name }) => name === prefix);
+    if (match) {
+      operation = match;
+      consumed = index + 1;
+    }
+    if (!operations.some(({ name }) => name.startsWith(prefix + "_"))) break;
+  }
+  if (!operation) throw new Error("Unknown operation");
+
+  const { name, inputSchema } = operation;
+  const positionalKey = name === "transcribe_file" ? "path" : "id";
+  const values = Object.create(null);
+  const setArgument = (key, value) => {
+    if (key === positionalKey && Object.hasOwn(values, key)) {
+      throw new Error(`Duplicate argument: ${key}`);
+    }
+    values[key] = value;
+  };
+  args = args.slice(consumed);
   while (args.length) {
     const flag = args.shift();
     if (flag === "--json") {
-      Object.assign(values, JSON.parse(args.shift()));
+      const parsed = JSON.parse(args.shift());
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("--json must contain an object");
+      }
+      for (const [key, value] of Object.entries(parsed)) setArgument(key, value);
       continue;
     }
     if (!flag.startsWith("--")) {
-      if (name === "transcribe_file") values.path = flag;
-      else values.id = Number(flag);
+      const prop = inputSchema.properties[positionalKey];
+      if (!prop) throw new Error("Unexpected positional argument");
+      setArgument(positionalKey, prop.type === "integer" ? Number(flag) : flag);
       continue;
     }
     const key = flag.slice(2).replaceAll("-", "_");
     const raw = args.shift();
     if (raw === undefined) throw new Error(`Missing value for ${flag}`);
-    const prop = operations.find((o) => o.name === name)?.inputSchema.properties[key];
-    values[key] =
-      prop?.type === "integer" ? Number(raw) : prop?.type === "array" ? JSON.parse(raw) : raw;
+    const prop = inputSchema.properties[key];
+    setArgument(
+      key,
+      prop?.type === "integer" ? Number(raw) : prop?.type === "array" ? JSON.parse(raw) : raw
+    );
   }
   console.log(JSON.stringify(await invoke(name, values), null, 2));
 }

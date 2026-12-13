@@ -131,7 +131,11 @@ const operations = definitions.map(([name, method, route, properties, required, 
   inputSchema: { type: "object", properties, required, additionalProperties: false },
   annotations: {
     readOnlyHint: method === "GET",
-    destructiveHint: method === "DELETE" || method === "PATCH",
+    destructiveHint:
+      method === "DELETE" ||
+      method === "PATCH" ||
+      name === "dictionary_update" ||
+      name === "snippets_update",
     openWorldHint: false,
     idempotentHint: method === "GET" || method === "DELETE",
   },

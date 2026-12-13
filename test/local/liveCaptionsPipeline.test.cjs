@@ -360,8 +360,15 @@ test("accessibility startCaptions skips LLM for same-language (explicit & auto),
 
   const fakeLiveAudio = {
     listMonitors: async () => ["default.monitor"],
-    captureMonitor: async ({ onAudio }) => {
-      capturedOnAudio = onAudio;
+    captureMonitor: async ({ onAudio, onError }) => {
+      capturedOnAudio = async (audio) => {
+        try {
+          await onAudio(audio);
+        } catch (error) {
+          onError(error);
+          await new Promise(setImmediate);
+        }
+      };
       return async () => {};
     },
   };
@@ -502,6 +509,19 @@ test("accessibility startCaptions skips LLM for same-language (explicit & auto),
     assert.equal(llamaInferences.length, 1);
     assert.equal(published.at(-1).lines.at(-1), "Still English.");
 
+    whisperResultQueue.push({ success: false, code: "NO_SPEECH_DETECTED" });
+    await capturedOnAudio(Buffer.from("silence"));
+    assert.equal((await invoke("get")).data.state.captions, "active");
+    whisperResultQueue.push({
+      success: false,
+      error: "invalid_response",
+      message: "Unexpected recognition response",
+    });
+    await capturedOnAudio(Buffer.from("invalid"));
+    const failed = (await invoke("get")).data.state;
+    assert.equal(failed.captions, "error");
+    assert.equal(failed.captionError, "Unexpected recognition response");
+
     // 4. Piper read-aloud path remains intact and uses requireCompleteOutput: true
     await invoke("stop");
     await invoke("read", "Hello everyone.");
@@ -533,6 +553,8 @@ test("accessibility startCaptions skips LLM for same-language (explicit & auto),
     );
     await invoke("read", "Le raccourci est facultatif.");
     assert.equal(spoken.at(-1).text, "Le raccourci est facultatif.");
+    await invoke("read", "Paris\nLyon");
+    assert.equal(spoken.at(-1).text, "Paris\nLyon");
   } finally {
     kdeReady.resolve();
     await dispose?.();

@@ -241,7 +241,6 @@ function SetupRow({
   progress,
   started,
   switchable,
-  cloudAllowed,
   onToggle,
   onRetry,
 }: {
@@ -252,7 +251,6 @@ function SetupRow({
   progress: LocalSetupRowProgress;
   started: boolean;
   switchable: boolean;
-  cloudAllowed: boolean;
   onToggle: () => void;
   onRetry: () => void;
 }): ReactElement {
@@ -274,15 +272,7 @@ function SetupRow({
     >
       {t("onboarding.rehaul.localSetup.retry")}
     </button>
-  ) : unavailable ? (
-    // The organization's allow-list rules this row out, not the computer, so Cloud isn't the advice.
-    cloudAllowed &&
-    row.reason !== "organization" && (
-      <span className={`ms-1.5 shrink-0 ${BADGE_CLASS}`}>
-        {t("onboarding.rehaul.localSetup.badge.cloud")}
-      </span>
-    )
-  ) : switchable ? (
+  ) : !unavailable && switchable ? (
     <span className={`ms-1.5 shrink-0 ${BADGE_CLASS}`}>
       {t("onboarding.rehaul.localSetup.badge.optional")}
     </span>
@@ -531,7 +521,6 @@ export function LocalSetupStep({
               progress={downloads.rows[row.id]}
               started={downloads.started}
               switchable={row.id !== "dictation"}
-              cloudAllowed={plan.cloudAllowed}
               onToggle={() => row.id !== "dictation" && toggle(row.id)}
               onRetry={() => downloads.retry(row.id)}
             />

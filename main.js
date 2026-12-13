@@ -1580,22 +1580,20 @@ if (gotSingleInstanceLock) {
     if (updateManager && updateManager.isQuittingForUpdate) {
       // Quit must proceed for the installer to run, so no preventDefault;
       // sidecar shutdown is best-effort (the reaper cleans up orphans on relaunch).
-      performSyncTeardown();
+      void beginTeardown();
       sidecarRegistry.shutdownAll().catch(() => {});
       return;
     }
     event.preventDefault();
-    performSyncTeardown();
-    Promise.allSettled([
-      sidecarRegistry.shutdownAll(),
-    ]).finally(() => {
+    const cliBridgeStopped = beginTeardown();
+    Promise.allSettled([sidecarRegistry.shutdownAll(), cliBridgeStopped]).finally(() => {
       ipcHandlers?._noteFilesSync?.flushSync();
       app.exit(0);
     });
   });
 }
 
-function performSyncTeardown() {
+function beginTeardown() {
   whisperManager?.cancelWakeGpuRetry();
   ipcHandlers?._noteFilesSync?.flushSync();
   disposeRegistryIpc?.();
@@ -1604,10 +1602,8 @@ function performSyncTeardown() {
     clearTimeout(wakeRewarmTimer);
     wakeRewarmTimer = null;
   }
-  if (cliBridge) {
-    cliBridge.stop().catch(() => {});
-    cliBridge = null;
-  }
+  const cliBridgeStopped = cliBridge?.stop().catch(() => {});
+  cliBridge = null;
   if (hotkeyManager) {
     hotkeyManager.unregisterAll();
   } else {
@@ -1625,4 +1621,5 @@ function performSyncTeardown() {
   if (ipcHandlers) ipcHandlers._cleanupTextEditMonitor();
   if (textEditMonitor) textEditMonitor.stopMonitoring();
   if (updateManager) updateManager.cleanup();
+  return cliBridgeStopped;
 }

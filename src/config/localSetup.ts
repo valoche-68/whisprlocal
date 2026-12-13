@@ -2,12 +2,7 @@
 // computer and these languages. The table's speeds decide which rows are offered
 // and which start on; the screen never quotes them. Every number and label comes
 // from localSetupTable.json; this module only looks them up.
-import type {
-  ComputerProfile,
-  InferenceMode,
-  LocalSetupDownloadKind,
-  LocalSetupSpace,
-} from "../types/electron";
+import type { ComputerProfile, LocalSetupDownloadKind, LocalSetupSpace } from "../types/electron";
 import {
   allowedLocalModelIds,
   isAgentAllowed,
@@ -64,10 +59,6 @@ export interface LocalSetupPlan {
   graphicsPack: LocalSetupDownload | null;
   /** How the switches start before the user or the space fit touches them. */
   startingSwitches: LocalSetupSwitches;
-  /** The organization keeps AI models off this device, so chat and notes run where it chose. */
-  organizationRunsText: boolean;
-  /** False under a policy that keeps AI on this device, where recommending Cloud would be a dead end. */
-  cloudAllowed: boolean;
 }
 export type LocalSetupSwitches = { cleanup: boolean; assistant: boolean };
 
@@ -346,13 +337,6 @@ function textRow(
   };
 }
 
-const TEXT_MODES_OFF_DEVICE: InferenceMode[] = [
-  "openwhispr",
-  "providers",
-  "self-hosted",
-  "enterprise",
-];
-
 export function buildLocalSetupPlan(input: {
   profile: ComputerProfile;
   spokenLanguages: string[]; // settings.spokenLanguages; [] for guests
@@ -404,11 +388,6 @@ export function buildLocalSetupPlan(input: {
       ? { kind: "llamaVulkan", id: "llama-vulkan", bytes: packBytes }
       : null;
 
-  const cloudAllowed = TEXT_MODES_OFF_DEVICE.some((mode) =>
-    isModeAllowedByPolicy(policy, "llm", mode)
-  );
-  const organizationRunsText = !localTextAllowed && cloudAllowed;
-
   return {
     machineType,
     profile,
@@ -422,8 +401,6 @@ export function buildLocalSetupPlan(input: {
     }),
     graphicsPack,
     startingSwitches: { cleanup: machine.cleanup.startsOn !== false, assistant: true },
-    organizationRunsText,
-    cloudAllowed,
   };
 }
 

@@ -1,9 +1,13 @@
 const fs = require("node:fs");
 const { spawnSync } = require("node:child_process");
-const catalogCheck = spawnSync(process.execPath, ["scripts/sync-model-registry.mjs", "--check"], {
-  stdio: "inherit",
-});
-if (catalogCheck.status !== 0) process.exit(catalogCheck.status ?? 1);
+const preflightChecks = [
+  ["scripts/sync-model-registry.mjs", "--check"],
+  ["scripts/check-i18n.js", "--local-edition"],
+];
+for (const args of preflightChecks) {
+  const result = spawnSync(process.execPath, args, { stdio: "inherit" });
+  if (result.status !== 0) process.exit(result.status ?? 1);
+}
 const files = fs
   .readdirSync("test/helpers")
   .filter((f) =>
@@ -13,6 +17,15 @@ const files = fs
   )
   .map((f) => "test/helpers/" + f);
 files.push(
+  "test/scripts/verifyLinuxSqlite.test.js",
+  "test/scripts/buildLinuxTextMonitor.test.js",
+  "test/scripts/downloadSherpaOnnx.test.js",
+  "test/scripts/downloadUtils.test.js",
+  "test/helpers/modelDirUtils.test.js",
+  "test/helpers/selectionManager.test.js",
+  "test/helpers/autoStartPolicy.test.js",
+  "test/helpers/xwayland.test.js",
+  "test/helpers/linuxGpuCompositing.test.js",
   "test/helpers/settingsStoreSpeechDeletion.test.js",
   "test/hooks/modelDownloadErrors.test.js",
   "test/helpers/secretKeys.test.js",

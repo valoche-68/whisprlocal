@@ -270,12 +270,9 @@ class CliBridge {
       return;
     }
 
-    const auth = req.headers["authorization"] || "";
-    const expected = `Bearer ${this.token}`;
-    if (
-      auth.length !== expected.length ||
-      !crypto.timingSafeEqual(Buffer.from(auth), Buffer.from(expected))
-    ) {
+    const auth = Buffer.from(req.headers["authorization"] || "");
+    const expected = Buffer.from(`Bearer ${this.token}`);
+    if (auth.length !== expected.length || !crypto.timingSafeEqual(auth, expected)) {
       sendV1Error(res, 401, "unauthorized", "Unauthorized");
       return;
     }

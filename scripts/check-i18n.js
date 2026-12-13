@@ -5,6 +5,7 @@ const path = require("path");
 
 const LOCALES_DIR = path.join(__dirname, "..", "src", "locales");
 const BASE_LANG = "en";
+const localEdition = process.argv.includes("--local-edition");
 const NAMESPACES = ["translation", "prompts"];
 
 function readJson(filePath) {
@@ -125,7 +126,7 @@ for (const namespace of NAMESPACES) {
   if (checkPlurals(BASE_LANG, namespace, baseFlat)) failed = true;
 
   for (const lang of languages) {
-    if (lang === BASE_LANG) continue;
+    if (lang === BASE_LANG || (localEdition && lang !== "fr")) continue;
 
     const file = path.join(LOCALES_DIR, lang, `${namespace}.json`);
     if (!fs.existsSync(file)) {
@@ -160,4 +161,8 @@ if (failed) {
   process.exit(1);
 }
 
-console.log("[i18n] Locale keys and placeholders are consistent.");
+console.log(
+  localEdition
+    ? "[i18n] English and French locale keys and placeholders are consistent."
+    : "[i18n] Locale keys and placeholders are consistent."
+);

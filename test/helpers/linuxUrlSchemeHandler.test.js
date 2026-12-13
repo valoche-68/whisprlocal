@@ -8,7 +8,7 @@ const path = require("node:path");
 const helperPath = require.resolve("../../src/helpers/linuxUrlSchemeHandler");
 const originalLoad = Module._load;
 
-const MANAGED_ENV = ["XDG_DATA_HOME", "APPIMAGE", "FLATPAK_ID"];
+const MANAGED_ENV = ["XDG_DATA_HOME", "APPIMAGE", "APPDIR", "FLATPAK_ID"];
 const HANDLER_FILE = "openwhispr-url-handler.desktop";
 
 // Assigning undefined to process.env coerces to the string "undefined".
@@ -34,6 +34,8 @@ function withInstall(fn) {
     const resourcesPath = path.join(root, "install", "resources");
     fs.mkdirSync(resourcesPath, { recursive: true });
     setProcessPath("execPath", path.join(root, "install", "open-whispr-app"));
+    fs.writeFileSync(process.execPath, "");
+    process.env.APPDIR = path.dirname(process.execPath);
     setProcessPath("resourcesPath", resourcesPath);
     try {
       await fn({ root, resourcesPath, applicationsDir: path.join(root, "data", "applications") });

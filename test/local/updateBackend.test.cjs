@@ -15,6 +15,8 @@ function fixture({
   debInstalled = false,
   marker,
   debDirectory,
+  execFile: customExecFile,
+  spawn: customSpawn,
 } = {}) {
   const app = new EventEmitter();
   const calls = [];
@@ -66,10 +68,12 @@ function fixture({
         return {
           execFile: (cmd, args, callback) => {
             calls.push(["exec", cmd, args]);
+            if (customExecFile) return customExecFile(cmd, args, callback);
             callback(null);
           },
           spawn: (...args) => {
             calls.push(["spawn", ...args]);
+            if (customSpawn) return customSpawn(...args);
             return { unref() {} };
           },
         };
@@ -183,4 +187,121 @@ test("downloaded managed update applies once on quit only when enabled", async (
   app.emit("before-quit");
   app.emit("before-quit");
   assert.equal(calls.filter(([action]) => action === "spawn").length, 1);
+});
+
+test("cancelled pkexec waits for outcome, keeps staged deb, blocks overlap and allows retry", async () => {
+  const pending = [];
+  const { backend, app, calls } = fixture({
+    executable: debExecutable,
+    debInstalled: true,
+    execFile: (_cmd, _args, callback) => {
+      pending.push(callback);
+    },
+  });
+  const errors = [];
+  backend.on("error", (err) => errors.push(err));
+
+  await backend.downloadUpdate();
+  assert.equal(backend.staged, "/tmp/update.deb");
+
+  let firstSettled = false;
+  const firstInstall = backend.quitAndInstall();
+  firstInstall.then(
+    () => {
+      firstSettled = true;
+    },
+    () => {
+      firstSettled = true;
+    }
+  );
+  await new Promise(setImmediate);
+  assert.equal(firstSettled, false, "must wait for pkexec/dpkg to finish");
+  assert.equal(backend.isApplying, true);
+  assert.throws(() => backend.quitAndInstall(), /already in progress/);
+  assert.equal(pending.length, 1);
+
+  const cancelled = Object.assign(new Error("pkexec dismissed"), { code: 126 });
+  pending.shift()(cancelled);
+  await assert.rejects(firstInstall, { code: 126 });
+
+  assert.equal(backend.isApplying, false);
+  assert.equal(backend.staged, "/tmp/update.deb", "staged deb must be preserved on failure");
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0], cancelled);
+  assert.equal(
+    calls.some(([action]) => action === "relaunch" || action === "quit"),
+    false
+  );
+  // Quitting after a failed Debian install must not trigger the managed applier.
+  backend.autoInstallOnAppQuit = true;
+  app.emit("before-quit");
+  assert.equal(calls.filter(([action]) => action === "spawn").length, 0);
+
+  // Retrying in the same session reuses the kept staged .deb and completes cleanly.
+  const retryInstall = backend.quitAndInstall();
+  assert.equal(pending.length, 1);
+  pending.shift()(null);
+  await retryInstall;
+
+  assert.deepEqual(calls, [
+    ["download", "deb"],
+    ["exec", "pkexec", ["/usr/bin/dpkg", "-i", "/tmp/update.deb"]],
+    ["exec", "pkexec", ["/usr/bin/dpkg", "-i", "/tmp/update.deb"]],
+    ["relaunch"],
+    ["quit"],
+  ]);
+});
+
+test("failed dpkg rejects cleanly without an error listener, keeps staged deb and allows retry", async () => {
+  const outcomes = [Object.assign(new Error("dpkg failed"), { code: 1 }), null];
+  const { backend, calls } = fixture({
+    executable: debExecutable,
+    debInstalled: true,
+    execFile: (_cmd, _args, callback) => {
+      setImmediate(() => callback(outcomes.shift()));
+    },
+  });
+
+  await backend.downloadUpdate();
+  await assert.rejects(backend.quitAndInstall(), { code: 1 });
+  assert.equal(backend.staged, "/tmp/update.deb");
+  assert.equal(backend.isApplying, false);
+  assert.equal(
+    calls.some(([action]) => action === "relaunch" || action === "quit"),
+    false
+  );
+
+  await backend.quitAndInstall();
+  assert.deepEqual(
+    calls.map(([action]) => action),
+    ["download", "exec", "exec", "relaunch", "quit"]
+  );
+});
+
+test("managed applier spawn failure resets isApplying and keeps staged directory", async () => {
+  let failOnce = true;
+  const { backend, calls } = fixture({
+    executable: managedExecutable,
+    marker: '{"format":"unpacked"}',
+    spawn: () => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error("spawn EAGAIN");
+      }
+      return { unref() {} };
+    },
+  });
+
+  await backend.downloadUpdate();
+  const staged = backend.staged;
+  assert.throws(() => backend.quitAndInstall(), /spawn EAGAIN/);
+  assert.equal(backend.isApplying, false);
+  assert.equal(backend.staged, staged);
+
+  backend.quitAndInstall();
+  assert.equal(backend.isApplying, true);
+  assert.deepEqual(
+    calls.map(([action]) => action),
+    ["download", "stage", "spawn", "spawn", "quit"]
+  );
 });

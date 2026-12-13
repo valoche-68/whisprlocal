@@ -2,6 +2,10 @@
 
 The repository retains OpenWhispr's history but is an independent regular GitHub repository. `upstream.json` pins the source version, tag and commit. WhisprLocal's own version belongs to `package.json` and follows a separate release sequence.
 
+## WhisprLocal 0.5.2
+
+This maintenance release uses the same OpenWhispr 1.12.6 base. It restores retry after a cancelled or failed Debian update and keeps managed Linux autostart pointed at the active installation across updates and rollbacks. AppImage updates and links require the running executable to be inside its AppDir. The local speech settings now account for the original Cohere model's English fallback in Auto mode when warning about unsupported languages. The CLI routes audio-only history deletion to the audio endpoint, and MCP flags mutating dictionary and snippet operations as potentially destructive. Live captions surface engine errors, and read-aloud keeps line breaks between words.
+
 ## WhisprLocal 0.5.1
 
 The reviewed [OpenWhispr 1.12.6](https://github.com/OpenWhispr/openwhispr/releases/tag/v1.12.6) port brings Clean Mode Ribbon 1 for new downloads, the local Whisper dictionary and startup deadline fixes, a speech model compatibility notice, and Linux clipboard and monitor placement fixes. Existing Ribbon installations and model selections keep working. WhisprLocal retains its own updater, KDE shortcuts, live captions, Piper and local or self-hosted routes.

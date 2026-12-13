@@ -1,4 +1,6 @@
-const autoUpdater = process.env.APPIMAGE
+const { getRunningAppImagePath } = require("./helpers/linuxAppImage");
+
+const autoUpdater = getRunningAppImagePath()
   ? require("electron-updater").autoUpdater
   : new (require("./local/linuxUpdateBackend.cjs"))();
 
@@ -12,6 +14,8 @@ class UpdateManager {
     this.isInstalling = false;
     this.isDownloading = false;
     this.isQuittingForUpdate = false;
+    this.isSyncInstallRunning = false;
+    this.syncInstallError = null;
     this.handleBeforeQuitForUpdate = null;
     this.eventListeners = [];
     this.updateCheckInterval = null;
@@ -104,6 +108,9 @@ class UpdateManager {
       error: (err) => {
         console.error("❌ Auto-updater error:", err);
         this.isDownloading = false;
+        // AppImage can emit instead of throwing during quitAndInstall.
+        // Asynchronous Debian failures reject the install promise directly.
+        if (this.isSyncInstallRunning) this.syncInstallError = err;
         this.notifyRenderers("update-error", err);
       },
       "download-progress": (progressObj) => {
@@ -234,37 +241,48 @@ class UpdateManager {
   }
 
   async installUpdate() {
+    if (process.env.NODE_ENV === "development") {
+      return {
+        success: false,
+        message: "Update installation is disabled in development mode",
+      };
+    }
+
+    if (!this.updateDownloaded) {
+      return {
+        success: false,
+        message: "No update available to install",
+      };
+    }
+
+    if (this.isInstalling) {
+      return {
+        success: false,
+        message: "Update installation already in progress",
+      };
+    }
+
+    this.isInstalling = true;
+    this.syncInstallError = null;
     try {
-      if (process.env.NODE_ENV === "development") {
-        return {
-          success: false,
-          message: "Update installation is disabled in development mode",
-        };
-      }
-
-      if (!this.updateDownloaded) {
-        return {
-          success: false,
-          message: "No update available to install",
-        };
-      }
-
-      if (this.isInstalling) {
-        return {
-          success: false,
-          message: "Update installation already in progress",
-        };
-      }
-
-      this.isInstalling = true;
       console.log("🔄 Installing update and restarting...");
 
       const isSilent = process.platform === "win32";
-      autoUpdater.quitAndInstall(isSilent, true);
+      let installResult;
+      this.isSyncInstallRunning = true;
+      try {
+        installResult = autoUpdater.quitAndInstall(isSilent, true);
+      } finally {
+        this.isSyncInstallRunning = false;
+      }
+
+      await installResult;
+      if (this.syncInstallError) throw this.syncInstallError;
 
       return { success: true, message: "Update installation started" };
     } catch (error) {
       this.isInstalling = false;
+      this.syncInstallError = null;
       console.error("❌ Update installation error:", error);
       throw error;
     }
@@ -332,6 +350,7 @@ class UpdateManager {
   // Checks always run so the sidebar can offer a manual download when automatic
   // updates are off; a failed background check is logged and never surfaced.
   _autoCheckForUpdates(label) {
+    if (this.isInstalling) return;
     console.log(`🔄 ${label} update check...`);
     this.checkForUpdates().catch((err) => {
       console.error(`${label} update check failed:`, err);

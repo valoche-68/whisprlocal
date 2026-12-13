@@ -1,14 +1,17 @@
 const test = require("node:test");
 const { afterEach, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
 const Module = require("node:module");
 
 process.env.NODE_ENV = "test";
 
 const updaterModulePath = require.resolve("../../src/updater.js");
+const linuxBackendModulePath = require.resolve("../../src/local/linuxUpdateBackend.cjs");
 const originalLoad = Module._load;
 const originalPlatform = process.platform;
 const originalAppImage = process.env.APPIMAGE;
+const originalAppDir = process.env.APPDIR;
 
 const STARTUP_DELAY_MS = 3000;
 const PERIODIC_INTERVAL_MS = 4 * 60 * 60 * 1000;
@@ -47,11 +50,12 @@ function createUpdateManager(autoUpdater) {
   delete require.cache[updaterModulePath];
   Module._load = function loadWithMocks(request, parent, isMain) {
     if (request === "electron-updater") return { autoUpdater };
-    if (request === "./local/linuxUpdateBackend.cjs") return class {
-      constructor() {
-        return autoUpdater;
-      }
-    };
+    if (request === "./local/linuxUpdateBackend.cjs")
+      return class {
+        constructor() {
+          return autoUpdater;
+        }
+      };
     if (request === "electron") {
       const emitter = { on() {}, removeListener() {} };
       return { autoUpdater: emitter, app: emitter };
@@ -83,6 +87,9 @@ beforeEach((t) => {
   t.mock.method(console, "error", () => {});
   setPlatform("linux");
   process.env.APPIMAGE = "/opt/WhisprLocal.AppImage";
+  process.env.APPDIR = require("node:path").dirname(
+    require("node:fs").realpathSync(process.execPath)
+  );
 });
 
 afterEach(() => {
@@ -90,6 +97,8 @@ afterEach(() => {
   setPlatform(originalPlatform);
   if (originalAppImage === undefined) delete process.env.APPIMAGE;
   else process.env.APPIMAGE = originalAppImage;
+  if (originalAppDir === undefined) delete process.env.APPDIR;
+  else process.env.APPDIR = originalAppDir;
 });
 
 test("startup and periodic checks run whether or not automatic updates are on", async (t) => {
@@ -211,7 +220,10 @@ test("AppImage and managed Linux installs only use the WhisprLocal release feed"
     const autoUpdater = makeAutoUpdater();
     autoUpdater.setFeedURL = (feed) => {
       assert.deepEqual(feed, {
-        provider: "github", owner: "valoche-68", repo: "whisprlocal", private: false,
+        provider: "github",
+        owner: "valoche-68",
+        repo: "whisprlocal",
+        private: false,
       });
     };
     const manager = createUpdateManager(autoUpdater);
@@ -220,4 +232,278 @@ test("AppImage and managed Linux installs only use the WhisprLocal release feed"
     assert.equal(autoUpdater.calls, 1);
     manager.cleanup();
   }
+});
+
+function createLinuxBackendManager({
+  executable,
+  debInstalled = false,
+  marker,
+  releaseInfo = async () => ({ version: "0.5.2", releaseDate: "2026-12-13", releaseNotes: "" }),
+  execFile,
+  spawn,
+} = {}) {
+  delete process.env.APPIMAGE;
+  delete require.cache[updaterModulePath];
+  delete require.cache[linuxBackendModulePath];
+
+  const app = new EventEmitter();
+  const calls = [];
+  const debList = "/var/lib/dpkg/info/whisprlocal.list";
+  const managedBase = "/tmp/managed-updater-test";
+  const files = new Map(
+    [
+      [debList, debInstalled ? `/opt/WhisprLocal\n/opt/WhisprLocal/whisprlocal-app\n` : undefined],
+      [managedBase + "/install.json", marker],
+    ].filter(([, value]) => value !== undefined)
+  );
+  app.quit = () => {
+    calls.push(["quit"]);
+    app.emit("before-quit");
+  };
+  app.relaunch = () => calls.push(["relaunch"]);
+  app.getPath = () => "/tmp/profile";
+  app.getVersion = () => "0.5.1";
+
+  let backendInstance = null;
+  const nativeAutoUpdater = new EventEmitter();
+
+  Module._load = function loadWithLinuxBackend(request, parent, isMain) {
+    if (parent?.filename === linuxBackendModulePath) {
+      if (request === "electron") return { app, net: { fetch() {} } };
+      if (request === "node:fs") {
+        return {
+          realpathSync: (file) => (file === process.execPath ? executable : file),
+          existsSync: (file) => files.has(file),
+          readFileSync: (file) => {
+            if (!files.has(file)) throw new Error("Missing file: " + file);
+            return files.get(file);
+          },
+        };
+      }
+      if (request === "./archiveUpdates.cjs") {
+        return {
+          releaseInfo,
+          downloadVerified: async (_fetch, _info, format) => {
+            calls.push(["download", format]);
+            return "/tmp/WhisprLocal-0.5.2." + format;
+          },
+          stageArchive: async (file, base, version) => {
+            calls.push(["stage", file, base, version]);
+            return base + "/versions/" + version;
+          },
+        };
+      }
+      if (request === "node:child_process") {
+        return {
+          execFile: (cmd, args, callback) => {
+            calls.push(["exec", cmd, args]);
+            if (execFile) return execFile(cmd, args, callback);
+            callback(null);
+          },
+          spawn: (...args) => {
+            calls.push(["spawn", ...args]);
+            if (spawn) return spawn(...args);
+            return { unref() {} };
+          },
+        };
+      }
+    }
+    if (parent?.filename === updaterModulePath) {
+      if (request === "./local/linuxUpdateBackend.cjs") {
+        const RealBackend = originalLoad.call(this, request, parent, isMain);
+        return class InstrumentedLinuxUpdateBackend extends RealBackend {
+          constructor() {
+            super();
+            backendInstance = this;
+          }
+        };
+      }
+      if (request === "electron") {
+        return { autoUpdater: nativeAutoUpdater, app };
+      }
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+
+  const UpdateManager = require(updaterModulePath);
+  const manager = new UpdateManager();
+  return { manager, backend: backendInstance, calls, app };
+}
+
+test("Debian pkexec/dpkg failures wait for outcome, preserve staged update and allow same-session retry", async () => {
+  const pendingExec = [];
+  let failCheck = false;
+  const { manager, backend, calls } = createLinuxBackendManager({
+    executable: "/opt/WhisprLocal/whisprlocal-app",
+    debInstalled: true,
+    releaseInfo: async () => {
+      if (failCheck) throw new Error("net::ERR_INTERNET_DISCONNECTED");
+      return { version: "0.5.2", releaseDate: "2026-12-13", releaseNotes: "Fix" };
+    },
+    execFile: (_cmd, _args, callback) => {
+      pendingExec.push(callback);
+    },
+  });
+  const sent = [];
+  manager.setWindowManager({
+    mainWindow: makeRendererWindow(sent),
+    controlPanelWindow: null,
+  });
+
+  const check = await manager.checkForUpdates();
+  assert.equal(check.updateAvailable, true);
+  await manager.downloadUpdate();
+  assert.equal((await manager.getUpdateStatus()).updateDownloaded, true);
+  assert.equal((await manager.getUpdateInfo())?.version, "0.5.2");
+  assert.equal(backend.staged, "/tmp/WhisprLocal-0.5.2.deb");
+
+  // 1. Start install: must stay pending until pkexec/dpkg finishes and block overlap.
+  let settled = false;
+  const firstAttempt = manager.installUpdate();
+  firstAttempt.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    }
+  );
+  await new Promise(setImmediate);
+  assert.equal(settled, false);
+  assert.equal(manager.isInstalling, true);
+  assert.deepEqual(await manager.installUpdate(), {
+    success: false,
+    message: "Update installation already in progress",
+  });
+  assert.equal(pendingExec.length, 1);
+
+  // A concurrent offline check must not prematurely clear isInstalling while pkexec is open.
+  failCheck = true;
+  await assert.rejects(manager.checkForUpdates(), /ERR_INTERNET_DISCONNECTED/);
+  assert.equal(manager.isInstalling, true);
+  failCheck = false;
+  backend.emit("error", new Error("Unrelated background failure"));
+  assert.equal(manager.isInstalling, true);
+  assert.equal((await manager.installUpdate()).success, false);
+  assert.equal(pendingExec.length, 1);
+
+  // Cancel pkexec (exit 126): rejects, resets isInstalling, preserves downloaded + staged state.
+  pendingExec.shift()(Object.assign(new Error("pkexec dismissed"), { code: 126 }));
+  await assert.rejects(firstAttempt, { code: 126 });
+  assert.equal(manager.isInstalling, false);
+  assert.equal(backend.isApplying, false);
+  assert.equal((await manager.getUpdateStatus()).updateDownloaded, true);
+  assert.equal((await manager.getUpdateInfo())?.version, "0.5.2");
+  assert.equal(backend.staged, "/tmp/WhisprLocal-0.5.2.deb");
+  assert.ok(sent.includes("update-error"));
+  // Already downloaded: calling downloadUpdate again must not re-fetch.
+  const redownload = await manager.downloadUpdate();
+  assert.equal(redownload.success, true);
+  assert.equal(calls.filter(([action]) => action === "download").length, 1);
+
+  // 2. Retry in same session and fail dpkg (exit 1): still allows another retry.
+  const secondAttempt = manager.installUpdate();
+  await new Promise(setImmediate);
+  assert.equal(pendingExec.length, 1);
+  pendingExec.shift()(Object.assign(new Error("dpkg lock busy"), { code: 1 }));
+  await assert.rejects(secondAttempt, { code: 1 });
+  assert.equal(manager.isInstalling, false);
+  assert.equal(backend.staged, "/tmp/WhisprLocal-0.5.2.deb");
+  assert.equal(
+    calls.some(([action]) => action === "relaunch" || action === "quit"),
+    false
+  );
+
+  // 3. Third attempt succeeds and relaunches using the same staged package.
+  const thirdAttempt = manager.installUpdate();
+  await new Promise(setImmediate);
+  assert.equal(pendingExec.length, 1);
+  pendingExec.shift()(null);
+  assert.deepEqual(await thirdAttempt, {
+    success: true,
+    message: "Update installation started",
+  });
+  assert.deepEqual(calls, [
+    ["download", "deb"],
+    ["exec", "pkexec", ["/usr/bin/dpkg", "-i", "/tmp/WhisprLocal-0.5.2.deb"]],
+    ["exec", "pkexec", ["/usr/bin/dpkg", "-i", "/tmp/WhisprLocal-0.5.2.deb"]],
+    ["exec", "pkexec", ["/usr/bin/dpkg", "-i", "/tmp/WhisprLocal-0.5.2.deb"]],
+    ["relaunch"],
+    ["quit"],
+  ]);
+
+  manager.cleanup();
+});
+
+test("AppImage install preserves synchronous success and recovers if electron-updater emits an error", async () => {
+  const autoUpdater = makeAutoUpdater();
+  let failOnce = true;
+  let quitAndInstallCalls = 0;
+  autoUpdater.quitAndInstall = () => {
+    quitAndInstallCalls += 1;
+    if (failOnce) {
+      failOnce = false;
+      // BaseUpdater.quitAndInstall catches doInstall errors and emits "error" without throwing.
+      autoUpdater.listeners.error?.(new Error("AppImage target read-only"));
+    }
+  };
+
+  const manager = createUpdateManager(autoUpdater);
+  const sent = [];
+  manager.setWindowManager({
+    mainWindow: makeRendererWindow(sent),
+    controlPanelWindow: null,
+  });
+
+  autoUpdater.listeners["update-downloaded"]({ version: "0.5.2" });
+  await assert.rejects(manager.installUpdate(), /AppImage target read-only/);
+  assert.equal(manager.isInstalling, false);
+  assert.equal((await manager.getUpdateStatus()).updateDownloaded, true);
+  assert.ok(sent.includes("update-error"));
+
+  assert.deepEqual(await manager.installUpdate(), {
+    success: true,
+    message: "Update installation started",
+  });
+  assert.equal(manager.isInstalling, true);
+  assert.equal(quitAndInstallCalls, 2);
+  assert.deepEqual(await manager.installUpdate(), {
+    success: false,
+    message: "Update installation already in progress",
+  });
+
+  manager.cleanup();
+});
+
+test("managed and portable Linux update states do not regress through UpdateManager", async () => {
+  // Managed unpacked installation stages tar.gz, spawns applier once and quits.
+  const managed = createLinuxBackendManager({
+    executable: "/tmp/managed-updater-test/versions/0.5.1/whisprlocal-app",
+    marker: '{"format":"unpacked"}',
+    debInstalled: true,
+  });
+  await managed.manager.checkForUpdates();
+  await managed.manager.downloadUpdate();
+  assert.equal((await managed.manager.getUpdateStatus()).updateDownloaded, true);
+  assert.deepEqual(await managed.manager.installUpdate(), {
+    success: true,
+    message: "Update installation started",
+  });
+  assert.deepEqual(
+    managed.calls.map(([action]) => action),
+    ["download", "stage", "spawn", "quit"]
+  );
+  managed.manager.cleanup();
+
+  // Portable copy refuses download and never marks updateDownloaded.
+  const portable = createLinuxBackendManager({
+    executable: "/tmp/portable-updater-test/whisprlocal-app",
+    debInstalled: true,
+  });
+  await portable.manager.checkForUpdates();
+  await assert.rejects(portable.manager.downloadUpdate(), /install\.sh/);
+  assert.equal(portable.manager.isDownloading, false);
+  assert.equal((await portable.manager.getUpdateStatus()).updateDownloaded, false);
+  assert.deepEqual(portable.calls, []);
+  portable.manager.cleanup();
 });

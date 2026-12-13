@@ -106,14 +106,35 @@ class LinuxUpdateBackend extends EventEmitter {
         throw new Error(
           "The running executable is no longer listed in the WhisprLocal Debian package"
         );
-      execFile("pkexec", ["/usr/bin/dpkg", "-i", this.staged], (err) => {
-        if (err) this.emit("error", err);
-        else {
-          app.relaunch();
-          app.quit();
+      if (this.isApplying) throw new Error("Update installation already in progress");
+      this.isApplying = true;
+      return new Promise((resolve, reject) => {
+        const fail = (err) => {
+          this.isApplying = false;
+          try {
+            if (this.listenerCount("error") > 0) this.emit("error", err);
+          } finally {
+            reject(err);
+          }
+        };
+        try {
+          execFile("pkexec", ["/usr/bin/dpkg", "-i", this.staged], (err) => {
+            if (err) {
+              fail(err);
+              return;
+            }
+            try {
+              app.relaunch();
+              app.quit();
+              resolve();
+            } catch (relaunchErr) {
+              fail(relaunchErr);
+            }
+          });
+        } catch (err) {
+          fail(err);
         }
       });
-      return;
     }
     if (!this.isManaged) throw new Error("This installation does not support automatic updates");
     this.launchApplier();
@@ -122,12 +143,17 @@ class LinuxUpdateBackend extends EventEmitter {
   launchApplier() {
     if (this.isApplying) return;
     this.isApplying = true;
-    const child = spawn(
-      process.execPath,
-      [path.join(__dirname, "applyUpdate.cjs"), String(process.pid), this.base, this.staged],
-      { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, detached: true, stdio: "ignore" }
-    );
-    child.unref();
+    try {
+      const child = spawn(
+        process.execPath,
+        [path.join(__dirname, "applyUpdate.cjs"), String(process.pid), this.base, this.staged],
+        { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, detached: true, stdio: "ignore" }
+      );
+      child.unref();
+    } catch (err) {
+      this.isApplying = false;
+      throw err;
+    }
   }
 }
 module.exports = LinuxUpdateBackend;

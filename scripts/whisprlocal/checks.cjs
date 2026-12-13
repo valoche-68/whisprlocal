@@ -7,7 +7,7 @@ if (catalogCheck.status !== 0) process.exit(catalogCheck.status ?? 1);
 const files = fs
   .readdirSync("test/helpers")
   .filter((f) =>
-    /^(whisper|llama|gpu|cliBridge|localServer|clipboardRestore|transcriptionRoute|selfHosted|transcriptionAuth|linuxAutostart).*\.test\.js$/.test(
+    /^(whisper|llama|gpu|cliBridge|localServer|clipboardRestore|transcriptionRoute|selfHosted|transcriptionAuth|linuxAutostart|linuxAppImage|linuxUrlSchemeHandler).*\.test\.js$/.test(
       f
     )
   )

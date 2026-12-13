@@ -677,14 +677,8 @@ async function startApp() {
     }
   });
   ipcMain.handle("get-local-integration-info", () => {
-    let command = process.env.APPIMAGE || process.execPath;
-    if (command.endsWith("-app")) command = command.slice(0, -4);
-    if (!process.env.APPIMAGE) {
-      const base = path.resolve(path.dirname(process.execPath), "../..");
-      if (require("node:fs").existsSync(path.join(base, "install.json")))
-        command = path.join(base, "current", "whisprlocal");
-    }
-    return { command };
+    const { resolveExecutablePath } = require("./src/helpers/linuxAutostart");
+    return { command: resolveExecutablePath() };
   });
   cliBridge = new CliBridge(ipcHandlers);
   cliBridge.start().catch((err) => {

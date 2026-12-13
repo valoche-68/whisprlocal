@@ -8,7 +8,14 @@ const load = () => import("../../src/helpers/linuxAutostart.js");
 
 // Assigning undefined to process.env coerces to the string "undefined", which
 // would leak a bogus value into every later test in this file.
-const MANAGED_ENV = ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_DATA_DIRS", "APPIMAGE", "NODE_ENV"];
+const MANAGED_ENV = [
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "XDG_DATA_DIRS",
+  "APPIMAGE",
+  "APPDIR",
+  "NODE_ENV",
+];
 
 const ICON_THEME_SUBPATH = path.join("icons", "hicolor", "256x256", "apps", "whisprlocal.png");
 
@@ -22,6 +29,7 @@ function withTmpXdgDirs(fn) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "openwhispr-autostart-test-"));
     const saved = Object.fromEntries(MANAGED_ENV.map((name) => [name, process.env[name]]));
     MANAGED_ENV.forEach((name) => setEnv(name, undefined));
+    process.env.APPDIR = path.dirname(fs.realpathSync(process.execPath));
     process.env.XDG_CONFIG_HOME = path.join(root, "config");
     process.env.XDG_DATA_HOME = path.join(root, "data");
     process.env.XDG_DATA_DIRS = path.join(root, "system-data");
@@ -346,5 +354,267 @@ test(
 
     const contents = fs.readFileSync(getDesktopFilePath(), "utf8");
     assert.match(contents, /^Exec="\/installed\/WhisprLocal\.AppImage" --hidden$/m);
+  })
+);
+
+function createManagedVersion(baseDir, version) {
+  const versionDir = path.join(baseDir, "versions", version);
+  fs.mkdirSync(versionDir, { recursive: true });
+  const wrapper = path.join(versionDir, "whisprlocal");
+  const binary = path.join(versionDir, "whisprlocal-app");
+  fs.writeFileSync(wrapper, "#!/bin/bash\n", { mode: 0o755 });
+  fs.writeFileSync(binary, "binary", { mode: 0o755 });
+  return { versionDir, wrapper, binary };
+}
+
+function pointManagedCurrent(baseDir, targetDir) {
+  const currentLink = path.join(baseDir, "current");
+  fs.rmSync(currentLink, { force: true, recursive: true });
+  fs.symlinkSync(targetDir, currentLink);
+}
+
+function createManagedInstall(baseDir, versions = ["0.5.1"]) {
+  fs.mkdirSync(baseDir, { recursive: true });
+  fs.writeFileSync(path.join(baseDir, "install.json"), '{"format":"unpacked"}\n');
+  const created = Object.fromEntries(
+    versions.map((version) => [version, createManagedVersion(baseDir, version)])
+  );
+  pointManagedCurrent(baseDir, created[versions[0]].versionDir);
+  return {
+    baseDir,
+    currentWrapper: path.join(baseDir, "current", "whisprlocal"),
+    versions: created,
+  };
+}
+
+test(
+  "managed unpacked installs resolve to stable current/whisprlocal across upgrade and rollback",
+  withTmpXdgDirs(async (root) => {
+    const { resolveExecutablePath, setAutostartEnabled, syncAutostartEntry, getDesktopFilePath } =
+      await load();
+
+    const managed = createManagedInstall(path.join(root, "opt", "WhisprLocal"), ["0.5.1", "0.5.2"]);
+
+    withExecPath(managed.versions["0.5.1"].binary, () => {
+      assert.equal(resolveExecutablePath(), managed.currentWrapper);
+      setAutostartEnabled(true);
+    });
+
+    const expectedExec = `Exec="${managed.currentWrapper}" --hidden`;
+    assert.ok(fs.readFileSync(getDesktopFilePath(), "utf8").includes(expectedExec));
+
+    // Upgrade: current switches to 0.5.2 and the new binary starts; Exec stays stable.
+    pointManagedCurrent(managed.baseDir, managed.versions["0.5.2"].versionDir);
+    withExecPath(managed.versions["0.5.2"].binary, () => {
+      assert.equal(resolveExecutablePath(), managed.currentWrapper);
+      assert.equal(syncAutostartEntry(), false);
+    });
+    assert.ok(fs.readFileSync(getDesktopFilePath(), "utf8").includes(expectedExec));
+
+    // Rollback: current switches back to 0.5.1; Exec still points at current/whisprlocal.
+    pointManagedCurrent(managed.baseDir, managed.versions["0.5.1"].versionDir);
+    withExecPath(managed.versions["0.5.1"].binary, () => {
+      assert.equal(resolveExecutablePath(), managed.currentWrapper);
+      assert.equal(syncAutostartEntry(), false);
+    });
+
+    // An older version-pinned autostart entry is migrated once to current/whisprlocal.
+    writeEntry(
+      getDesktopFilePath(),
+      `[Desktop Entry]\nType=Application\nExec="${managed.versions["0.5.1"].wrapper}" --hidden\n`
+    );
+    withExecPath(managed.versions["0.5.2"].binary, () => {
+      assert.equal(syncAutostartEntry(), true);
+    });
+    assert.ok(fs.readFileSync(getDesktopFilePath(), "utf8").includes(expectedExec));
+  })
+);
+
+test(
+  "managed unpacked installs ignore inherited APPIMAGE with or without APPDIR",
+  withTmpXdgDirs(async (root) => {
+    const { resolveExecutablePath } = await load();
+    const managed = createManagedInstall(path.join(root, "managed"), ["0.5.1"]);
+
+    process.env.APPIMAGE = "/home/user/Apps/Cursor.AppImage";
+    process.env.APPDIR = "/tmp/.mount_Cursor1234";
+    withExecPath(managed.versions["0.5.1"].binary, () => {
+      assert.equal(resolveExecutablePath(), managed.currentWrapper);
+    });
+
+    delete process.env.APPDIR;
+    withExecPath(managed.versions["0.5.1"].binary, () => {
+      assert.equal(resolveExecutablePath(), managed.currentWrapper);
+    });
+  })
+);
+
+test(
+  "packaged Debian installs are excluded from managed autostart and ignore inherited APPIMAGE",
+  withTmpXdgDirs(async (root) => {
+    const { resolveExecutablePath } = await load();
+
+    // Even if a packaged binary sits inside a managed-looking tree, package-type excludes it.
+    const fakeManaged = createManagedInstall(path.join(root, "deb-in-tree"), ["0.5.1"]);
+    const resourcesDir = path.join(fakeManaged.versions["0.5.1"].versionDir, "resources");
+    fs.mkdirSync(resourcesDir, { recursive: true });
+    fs.writeFileSync(path.join(resourcesDir, "package-type"), "deb\n");
+
+    process.env.APPIMAGE = "/home/user/Apps/Parent.AppImage";
+    process.env.APPDIR = "/tmp/.mount_Parent1234";
+    withExecPath(fakeManaged.versions["0.5.1"].binary, () => {
+      assert.equal(resolveExecutablePath(), fakeManaged.versions["0.5.1"].wrapper);
+    });
+
+    delete process.env.APPDIR;
+    withExecPath(fakeManaged.versions["0.5.1"].binary, () => {
+      assert.equal(resolveExecutablePath(), fakeManaged.versions["0.5.1"].wrapper);
+    });
+  })
+);
+
+test(
+  "dpkg-listed Debian installs ignore inherited APPIMAGE even without package-type",
+  withTmpXdgDirs(async (root) => {
+    const { resolveExecutablePath } = await load();
+
+    const debDir = path.join(root, "opt", "WhisprLocal");
+    fs.mkdirSync(debDir, { recursive: true });
+    const wrapper = path.join(debDir, "whisprlocal");
+    const binary = path.join(debDir, "whisprlocal-app");
+    fs.writeFileSync(wrapper, "#!/bin/bash\n", { mode: 0o755 });
+    fs.writeFileSync(binary, "binary", { mode: 0o755 });
+
+    const originalReadFileSync = fs.readFileSync;
+    fs.readFileSync = (filePath, ...rest) => {
+      if (filePath === "/var/lib/dpkg/info/whisprlocal.list") {
+        return `${debDir}\n${binary}\n`;
+      }
+      return originalReadFileSync.call(fs, filePath, ...rest);
+    };
+    try {
+      process.env.APPIMAGE = "/home/user/Apps/Parent.AppImage";
+      withExecPath(binary, () => {
+        assert.equal(resolveExecutablePath(), wrapper);
+      });
+    } finally {
+      fs.readFileSync = originalReadFileSync;
+    }
+  })
+);
+
+test(
+  "portable installs are excluded from managed autostart and ignore inherited APPIMAGE from another APPDIR",
+  withTmpXdgDirs(async (root) => {
+    const { resolveExecutablePath } = await load();
+
+    // Plain extracted archive with inherited APPIMAGE + mismatched APPDIR.
+    const portableDir = path.join(root, "portable");
+    fs.mkdirSync(portableDir, { recursive: true });
+    const portableWrapper = path.join(portableDir, "whisprlocal");
+    const portableBinary = path.join(portableDir, "whisprlocal-app");
+    fs.writeFileSync(portableWrapper, "#!/bin/bash\n", { mode: 0o755 });
+    fs.writeFileSync(portableBinary, "binary", { mode: 0o755 });
+
+    process.env.APPIMAGE = "/home/user/Apps/Parent.AppImage";
+    process.env.APPDIR = "/tmp/.mount_Parent1234";
+    withExecPath(portableBinary, () => {
+      assert.equal(resolveExecutablePath(), portableWrapper);
+    });
+
+    // Inherited APPIMAGE without APPDIR is also ignored for an on-disk portable install.
+    delete process.env.APPDIR;
+    withExecPath(portableBinary, () => {
+      assert.equal(resolveExecutablePath(), portableWrapper);
+    });
+
+    delete process.env.APPIMAGE;
+
+    // Portable copy under versions/ without a valid marker or valid current symlink.
+    const fakeBase = path.join(root, "not-managed");
+    const v = createManagedVersion(fakeBase, "0.5.1");
+    withExecPath(v.binary, () => {
+      assert.equal(resolveExecutablePath(), v.wrapper);
+    });
+
+    fs.writeFileSync(path.join(fakeBase, "install.json"), '{"format":"unknown"}\n');
+    pointManagedCurrent(fakeBase, v.versionDir);
+    withExecPath(v.binary, () => {
+      assert.equal(resolveExecutablePath(), v.wrapper);
+    });
+
+    // Valid marker, but current points outside versions/.
+    const outsideDir = path.join(root, "outside");
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(path.join(outsideDir, "whisprlocal"), "#!/bin/bash\n");
+    fs.writeFileSync(path.join(fakeBase, "install.json"), '{"format":"unpacked"}\n');
+    pointManagedCurrent(fakeBase, outsideDir);
+    withExecPath(v.binary, () => {
+      assert.equal(resolveExecutablePath(), v.wrapper);
+    });
+  })
+);
+
+test(
+  "real AppImage uses APPIMAGE even when a wrapper exists inside APPDIR and a managed install coexists",
+  withTmpXdgDirs(async (root) => {
+    const { resolveExecutablePath } = await load();
+
+    createManagedInstall(path.join(root, "managed"), ["0.5.1"]);
+
+    const mountDir = path.join(root, ".mount_WhisprLocal123");
+    fs.mkdirSync(mountDir, { recursive: true });
+    fs.writeFileSync(path.join(mountDir, "whisprlocal"), "#!/bin/bash\n", { mode: 0o755 });
+    const mountedBinary = path.join(mountDir, "whisprlocal-app");
+    fs.writeFileSync(mountedBinary, "binary", { mode: 0o755 });
+
+    process.env.APPIMAGE = "/home/user/Applications/WhisprLocal-0.5.1-linux-x64.AppImage";
+    process.env.APPDIR = mountDir;
+    withExecPath(mountedBinary, () => {
+      assert.equal(resolveExecutablePath(), process.env.APPIMAGE);
+    });
+  })
+);
+
+test(
+  "managed autostart preserves desktop-entry argument quoting for paths with spaces and reserved characters",
+  withTmpXdgDirs(async (root) => {
+    const {
+      resolveExecutablePath,
+      quoteExecPath,
+      setAutostartEnabled,
+      syncAutostartEntry,
+      getDesktopFilePath,
+    } = await load();
+
+    const specialBase = path.join(
+      root,
+      "My Apps 100%",
+      'o"neill',
+      "$HOME",
+      "`app`\\v",
+      "WhisprLocal"
+    );
+    const managed = createManagedInstall(specialBase, ["0.5.1", "0.5.2"]);
+
+    withExecPath(managed.versions["0.5.1"].binary, () => {
+      assert.equal(resolveExecutablePath(), managed.currentWrapper);
+      setAutostartEnabled(true);
+    });
+
+    const contents = fs.readFileSync(getDesktopFilePath(), "utf8");
+    const expectedExecLine = `Exec=${quoteExecPath(managed.currentWrapper.replace(/%/g, "%%"))} --hidden`;
+    assert.ok(contents.split("\n").includes(expectedExecLine));
+    assert.match(
+      contents,
+      /^Exec=".*My Apps 100%%\/o\\"neill\/\\\$HOME\/\\`app\\`\\\\\\\\v\/WhisprLocal\/current\/whisprlocal" --hidden$/m
+    );
+
+    // After upgrade, syncAutostartEntry compares against the same quoted Exec and leaves it intact.
+    pointManagedCurrent(managed.baseDir, managed.versions["0.5.2"].versionDir);
+    withExecPath(managed.versions["0.5.2"].binary, () => {
+      assert.equal(syncAutostartEntry(), false);
+    });
+    assert.ok(fs.readFileSync(getDesktopFilePath(), "utf8").split("\n").includes(expectedExecLine));
   })
 );

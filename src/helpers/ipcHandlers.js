@@ -217,6 +217,7 @@ const { createLocalCleanupPrewarm } = require("./localCleanupPrewarm");
 const { resolveLocalServerNeeds, shouldStopLocalServer } = require("./localServerPolicy");
 const autoStart = require("./autoStart");
 const { getRelaunchOptions, getRelaunchWaiter } = require("./autoStartPolicy");
+const { getRunningAppImagePath } = require("./linuxAppImage");
 const HyprlandShortcutManager = require("./hyprlandShortcut");
 const AssemblyAiStreaming = require("./assemblyAiStreaming");
 const { i18nMain, changeLanguage } = require("./i18nMain");
@@ -6429,7 +6430,7 @@ class IPCHandlers {
       const { launcherPath, args } = getRelaunchOptions({
         argv: process.argv,
         protocol: this.oauthProtocol,
-        appImagePath: process.env.APPIMAGE,
+        appImagePath: getRunningAppImagePath(),
       });
       if (launcherPath) {
         const waiter = getRelaunchWaiter({ launcherPath, args, pid: process.pid });

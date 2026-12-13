@@ -5828,6 +5828,10 @@ class IPCHandlers {
     });
 
     ipcMain.handle("delete-all-whisper-models", async () => {
+      if (this._whisperImportsInFlight?.size || this.whisperManager.currentDownloadProcess) {
+        return { success: false, error: "Wait for the model import or download to finish" };
+      }
+      await this.prepareAccessibilityModelRemoval?.("recognition", "*");
       return this.whisperManager.deleteAllWhisperModels();
     });
 
@@ -6196,6 +6200,10 @@ class IPCHandlers {
     });
 
     ipcMain.handle("delete-all-parakeet-models", async () => {
+      if (this.parakeetManager.currentDownloadProcess) {
+        return { success: false, error: "Wait for the model download to finish" };
+      }
+      await this.prepareAccessibilityModelRemoval?.("recognition", "*");
       return this.parakeetManager.deleteAllParakeetModels();
     });
 
@@ -7120,16 +7128,55 @@ class IPCHandlers {
         llamaDir: require("./modelManagerBridge").default.getModelsDir(),
       };
     };
+    const selectedModelIds = (ids) => [
+      ...(Array.isArray(ids) ? ids : []),
+      this.getAccessibilityRecognitionModel?.(),
+    ];
     ipcMain.handle("list-retired-local-models", (_event, inUse) =>
-      require("./retiredLocalModels").listRetiredLocalModels(retiredModelDirs(), inUse)
+      require("./retiredLocalModels").listRetiredLocalModels(retiredModelDirs(), selectedModelIds(inUse))
     );
-    ipcMain.handle("delete-retired-local-models", (_event, inUse) =>
-      require("./retiredLocalModels").deleteRetiredLocalModels(retiredModelDirs(), inUse)
-    );
+    ipcMain.handle("delete-retired-local-models", async (_event, inUse) => {
+      try {
+        const { retiredModelFiles, deleteRetiredLocalModels } = require("./retiredLocalModels");
+        const dirs = retiredModelDirs();
+        const selected = selectedModelIds(inUse);
+        const retired = retiredModelFiles(dirs, selected);
+        const modelManager = require("./modelManagerBridge").default;
+        const whisper = this.whisperManager?.serverManager;
+        const parakeet = this.parakeetManager?.serverManager?.wsServer;
+        const llama = modelManager.serverManager;
+        if (
+          this._whisperImportsInFlight?.size || this.whisperManager?.currentDownloadProcess ||
+          this.parakeetManager?.currentDownloadProcess || modelManager.activeRequests?.size ||
+          modelManager.activeDownloads?.size || whisper?.startupPromise ||
+          whisper?.activeTranscriptions || parakeet?.startupPromise ||
+          parakeet?.activeTranscriptions?.size || llama?.startupPromise ||
+          llama?.activeRequest || llama?.inferenceReservations?.size
+        ) {
+          return { success: false, error: "Wait for current model operations to finish" };
+        }
+        for (const { id, section, paths } of retired) {
+          if (section === "localProviders") {
+            for (const modelPath of paths) {
+              await this.prepareAccessibilityModelRemoval?.("llm", id, modelPath);
+            }
+            if (paths.includes(llama?.modelPath)) await modelManager.stopServer();
+          } else if (section === "whisperModels" && paths.includes(whisper?.modelPath)) {
+            await this.whisperManager.stopServer();
+          } else if (section === "parakeetModels" && paths.includes(parakeet?.modelDir)) {
+            await this.parakeetManager.stopServer();
+          }
+        }
+        return deleteRetiredLocalModels(dirs, selectedModelIds(inUse));
+      } catch (error) {
+        return { success: false, error: error.message };
+      }
+    });
 
     ipcMain.handle("model-delete-all", async () => {
       try {
         const modelManager = require("./modelManagerBridge").default;
+        await this.prepareAccessibilityModelRemoval?.("llm", "*");
         await modelManager.deleteAllModels();
         return { success: true };
       } catch (error) {
@@ -7604,6 +7651,7 @@ class IPCHandlers {
         const modelManager = require("./modelManagerBridge").default;
         const previousModelId = modelManager.currentServerModelId;
         modelManager.serverManager.resetGpuDetection();
+        await this.stopVulkanTranslation?.();
         await modelManager.stopServer();
 
         // Restart server with previous model so Vulkan binary is picked up
@@ -7661,6 +7709,7 @@ class IPCHandlers {
           });
         }
 
+        await this.stopVulkanTranslation?.();
         const result = await this._llamaVulkanManager.download((downloaded, total) => {
           if (!event.sender.isDestroyed()) {
             event.sender.send("llama-vulkan-download-progress", {
@@ -7679,6 +7728,7 @@ class IPCHandlers {
           // The next inference picks up the new Vulkan binary. The pack can land in
           // the background after onboarding, so an answer in progress finishes first.
           modelManager.stopServerWhenIdle({ cancelOnReuse: false }).catch(() => {});
+          this.recycleTranslationWhenIdle?.()?.catch(() => {});
         }
 
         return result;
@@ -7710,6 +7760,7 @@ class IPCHandlers {
           await modelManager.stopServer();
         }
 
+        await this.stopVulkanTranslation?.();
         const result = await this._llamaVulkanManager.deleteBinary();
 
         delete process.env.LLAMA_VULKAN_ENABLED;

@@ -686,7 +686,7 @@ async function installAccessibility({
   // file goes: captions and a reading that translate with it stop, and the
   // accessibility llama-server unloads it. Other models and features keep running.
   async function releaseTranslationModel(id, modelPath) {
-    if (settings.translator === id) {
+    if (id === "*" || settings.translator === id) {
       if (capture) await stopCaptions();
       if (speaking) {
         speaking.abort();
@@ -700,12 +700,17 @@ async function installAccessibility({
   }
 
   configureModelRemoval?.(async (kind, id, modelPath) => {
-    if (kind === "recognition" && settings.recognition === id) {
+    if (kind === "recognition" && (id === "*" || settings.recognition === id)) {
       if (capture || stopping) await stopCaptions();
       else await recognizer.stop();
     }
-    if (kind === "llm" && Object.hasOwn(translators, id)) {
-      await releaseTranslationModel(id, modelPath);
+    if (kind === "llm") {
+      const loadedPath = llama.startingRequest?.modelPath || llama.modelPath;
+      if (id === "*" && loadedPath && path.dirname(loadedPath) === catalog.getModelsDir()) {
+        await releaseTranslationModel(id, loadedPath);
+      } else if (modelPath) {
+        await releaseTranslationModel(id, modelPath);
+      }
     }
   });
 
@@ -876,7 +881,13 @@ async function installAccessibility({
     await Promise.allSettled([stopCaptions(), llama.stop(), models.dispose()]);
     await translationQueue;
   };
-  return { restoreShortcut, dispose };
+  return {
+    restoreShortcut,
+    dispose,
+    getRecognitionModel: () => settings.recognition,
+    stopVulkanTranslation: () => (llama.activeBackend === "vulkan" ? llama.stop() : undefined),
+    recycleTranslationWhenIdle: () => llama.stopWhenIdle({ cancelOnReuse: false }),
+  };
 }
 
 module.exports = { installAccessibility, preferences };

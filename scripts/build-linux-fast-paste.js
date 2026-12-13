@@ -6,16 +6,20 @@ const fs = require("fs");
 const path = require("path");
 const { linuxBaselineFlags } = require("./lib/linux-baseline-flags");
 
-const isLinux = process.platform === "linux";
-if (!isLinux) {
-  process.exit(0);
-}
-
 const projectRoot = path.resolve(__dirname, "..");
 const cSource = path.join(projectRoot, "resources", "linux-fast-paste.c");
 const outputDir = path.join(projectRoot, "resources", "bin");
 const outputBinary = path.join(outputDir, "linux-fast-paste");
 const hashFile = path.join(outputDir, ".linux-fast-paste.hash");
+
+function isCIEnv(env = process.env) {
+  const value = env.CI;
+  return Boolean(value && value !== "0" && value !== "false");
+}
+
+function resolveFailureExitCode(env = process.env) {
+  return isCIEnv(env) ? 1 : 0;
+}
 
 function log(message) {
   console.log(`[linux-fast-paste] ${message}`);
@@ -24,26 +28,6 @@ function log(message) {
 function ensureDir(dirPath) {
   if (!fs.existsSync(dirPath)) {
     fs.mkdirSync(dirPath, { recursive: true });
-  }
-}
-
-if (!fs.existsSync(cSource)) {
-  console.error(`[linux-fast-paste] C source not found at ${cSource}`);
-  process.exit(1);
-}
-
-ensureDir(outputDir);
-
-let needsBuild = true;
-if (fs.existsSync(outputBinary)) {
-  try {
-    const binaryStat = fs.statSync(outputBinary);
-    const sourceStat = fs.statSync(cSource);
-    if (binaryStat.mtimeMs >= sourceStat.mtimeMs) {
-      needsBuild = false;
-    }
-  } catch {
-    needsBuild = true;
   }
 }
 
@@ -120,11 +104,7 @@ function getAtspiFlags() {
   return [];
 }
 
-const uinputAvailable = hasUinputHeaders();
-const gioAvailable = hasGio();
-const atspiAvailable = hasAtspi();
-
-function computeBuildHash() {
+function computeBuildHash({ uinputAvailable, gioAvailable, atspiAvailable }) {
   const sourceContent = fs.readFileSync(cSource, "utf8");
   const flags = [
     uinputAvailable ? "uinput" : "nouinput",
@@ -137,29 +117,6 @@ function computeBuildHash() {
     .digest("hex");
 }
 
-if (!needsBuild && fs.existsSync(outputBinary)) {
-  try {
-    const currentHash = computeBuildHash();
-
-    if (fs.existsSync(hashFile)) {
-      const savedHash = fs.readFileSync(hashFile, "utf8").trim();
-      if (savedHash !== currentHash) {
-        log("Source or build flags changed, rebuild needed");
-        needsBuild = true;
-      }
-    } else {
-      fs.writeFileSync(hashFile, currentHash);
-    }
-  } catch (err) {
-    log(`Hash check failed: ${err.message}, forcing rebuild`);
-    needsBuild = true;
-  }
-}
-
-if (!needsBuild) {
-  process.exit(0);
-}
-
 function attemptCompile(command, args) {
   log(`Compiling with ${[command, ...args].join(" ")}`);
   return spawnSync(command, args, {
@@ -168,62 +125,130 @@ function attemptCompile(command, args) {
   });
 }
 
-const compileArgs = [
-  "-O2",
-  ...linuxBaselineFlags(),
-  cSource,
-  "-o",
-  outputBinary,
-  "-lX11",
-  "-lXtst",
-  "-lXext",
-  "-lm",
-];
+function main() {
+  if (process.platform !== "linux") {
+    return;
+  }
 
-if (uinputAvailable) {
-  log("uinput headers found, enabling uinput support");
-  compileArgs.push("-DHAVE_UINPUT");
-} else {
-  log("uinput headers not found, building without uinput support");
+  if (!fs.existsSync(cSource)) {
+    console.error(`[linux-fast-paste] C source not found at ${cSource}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  ensureDir(outputDir);
+
+  let needsBuild = true;
+  if (fs.existsSync(outputBinary)) {
+    try {
+      const binaryStat = fs.statSync(outputBinary);
+      const sourceStat = fs.statSync(cSource);
+      if (binaryStat.mtimeMs >= sourceStat.mtimeMs) {
+        needsBuild = false;
+      }
+    } catch {
+      needsBuild = true;
+    }
+  }
+
+  const featureFlags = {
+    uinputAvailable: hasUinputHeaders(),
+    gioAvailable: hasGio(),
+    atspiAvailable: hasAtspi(),
+  };
+
+  if (!needsBuild && fs.existsSync(outputBinary)) {
+    try {
+      const currentHash = computeBuildHash(featureFlags);
+
+      if (fs.existsSync(hashFile)) {
+        const savedHash = fs.readFileSync(hashFile, "utf8").trim();
+        if (savedHash !== currentHash) {
+          log("Source or build flags changed, rebuild needed");
+          needsBuild = true;
+        }
+      } else {
+        fs.writeFileSync(hashFile, currentHash);
+      }
+    } catch (err) {
+      log(`Hash check failed: ${err.message}, forcing rebuild`);
+      needsBuild = true;
+    }
+  }
+
+  if (!needsBuild) {
+    return;
+  }
+
+  const compileArgs = [
+    "-O2",
+    ...linuxBaselineFlags(),
+    cSource,
+    "-o",
+    outputBinary,
+    "-lX11",
+    "-lXtst",
+    "-lXext",
+    "-lm",
+  ];
+
+  if (featureFlags.uinputAvailable) {
+    log("uinput headers found, enabling uinput support");
+    compileArgs.push("-DHAVE_UINPUT");
+  } else {
+    log("uinput headers not found, building without uinput support");
+  }
+
+  if (featureFlags.gioAvailable) {
+    log("gio-2.0 found, enabling portal support");
+    compileArgs.push("-DHAVE_GIO", ...getGioFlags());
+  } else {
+    log("gio-2.0 not found, building without portal support");
+  }
+
+  if (featureFlags.atspiAvailable) {
+    log("atspi-2 found, enabling AT-SPI2 terminal detection");
+    compileArgs.push("-DHAVE_ATSPI", ...getAtspiFlags());
+  } else {
+    log("atspi-2 not found, building without AT-SPI2 terminal detection");
+  }
+
+  let result = attemptCompile("gcc", compileArgs);
+
+  if (result.status !== 0) {
+    result = attemptCompile("cc", compileArgs);
+  }
+
+  if (result.status !== 0) {
+    const exitCode = resolveFailureExitCode(process.env);
+    const message =
+      "[linux-fast-paste] Failed to compile Linux fast-paste binary. Install libx11-dev and libxtst-dev to enable native paste.";
+    if (exitCode !== 0) {
+      console.error(`${message} Refusing to continue with a missing native helper in CI.`);
+      process.exitCode = exitCode;
+    } else {
+      console.warn(`${message} Falling back to system tools.`);
+    }
+    return;
+  }
+
+  try {
+    fs.chmodSync(outputBinary, 0o755);
+  } catch (error) {
+    console.warn(`[linux-fast-paste] Unable to set executable permissions: ${error.message}`);
+  }
+
+  try {
+    fs.writeFileSync(hashFile, computeBuildHash(featureFlags));
+  } catch (err) {
+    log(`Warning: Could not save source hash: ${err.message}`);
+  }
+
+  log("Successfully built Linux fast-paste binary.");
 }
 
-if (gioAvailable) {
-  log("gio-2.0 found, enabling portal support");
-  compileArgs.push("-DHAVE_GIO", ...getGioFlags());
-} else {
-  log("gio-2.0 not found, building without portal support");
+if (require.main === module) {
+  main();
 }
 
-if (atspiAvailable) {
-  log("atspi-2 found, enabling AT-SPI2 terminal detection");
-  compileArgs.push("-DHAVE_ATSPI", ...getAtspiFlags());
-} else {
-  log("atspi-2 not found, building without AT-SPI2 terminal detection");
-}
-
-let result = attemptCompile("gcc", compileArgs);
-
-if (result.status !== 0) {
-  result = attemptCompile("cc", compileArgs);
-}
-
-if (result.status !== 0) {
-  console.warn(
-    "[linux-fast-paste] Failed to compile Linux fast-paste binary. Install libx11-dev and libxtst-dev to enable native paste. Falling back to system tools."
-  );
-  process.exit(0);
-}
-
-try {
-  fs.chmodSync(outputBinary, 0o755);
-} catch (error) {
-  console.warn(`[linux-fast-paste] Unable to set executable permissions: ${error.message}`);
-}
-
-try {
-  fs.writeFileSync(hashFile, computeBuildHash());
-} catch (err) {
-  log(`Warning: Could not save source hash: ${err.message}`);
-}
-
-log("Successfully built Linux fast-paste binary.");
+module.exports = { isCIEnv, resolveFailureExitCode };

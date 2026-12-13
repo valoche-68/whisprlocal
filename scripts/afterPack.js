@@ -270,6 +270,58 @@ function verifyWindowsKeyListener(binDir) {
   }
 }
 
+function getRequiredLinuxNativeHelpers(archName = "x64") {
+  return [
+    {
+      name: `linux-key-listener-${archName}`,
+      script: "npm run compile:linuxkeys",
+      impact: "Push-to-Talk and modifier-only hotkeys would not work on Linux",
+    },
+    {
+      name: "linux-fast-paste",
+      script: "npm run compile:linux-paste",
+      impact: "native paste and terminal detection would degrade on Linux",
+    },
+    {
+      name: "linux-system-audio-helper",
+      script: "npm run compile:linux-system-audio",
+      impact: "system audio capture and live captions would be unavailable on Linux",
+    },
+    {
+      name: "linux-text-monitor",
+      script: "npm run compile:text-monitor",
+      impact: "editable caret probing and auto-learn correction monitoring would break on Linux",
+    },
+  ];
+}
+
+function verifyLinuxNativeHelpers(binDir, archName = "x64") {
+  const missing = [];
+
+  for (const helper of getRequiredLinuxNativeHelpers(archName)) {
+    const helperPath = path.join(binDir, helper.name);
+    let isFile = false;
+    try {
+      isFile = fs.statSync(helperPath).isFile();
+    } catch {
+      // Missing or unreadable helper
+    }
+    if (!isFile) {
+      missing.push(`${helper.name} (run ${helper.script}; ${helper.impact})`);
+      continue;
+    }
+    if (process.platform !== "win32") {
+      fs.chmodSync(helperPath, 0o755);
+    }
+  }
+
+  if (missing.length > 0) {
+    throw new Error(
+      `afterPack: missing Linux native helper(s) in ${binDir}: ${missing.join("; ")}`
+    );
+  }
+}
+
 function verifyUnpackedBinaries(context) {
   const unpackedDir = path.join(resolveResourcesDir(context), "app.asar.unpacked");
   const unpackedModulesDir = path.join(unpackedDir, "node_modules");
@@ -311,6 +363,11 @@ function verifyUnpackedBinaries(context) {
     verifyWindowsKeyListener(binDir);
   }
 
+  if (context.electronPlatformName === "linux") {
+    const binDir = path.join(resolveResourcesDir(context), "bin");
+    verifyLinuxNativeHelpers(binDir, Arch[context.arch]);
+  }
+
   console.log("  afterPack: verified unpacked bundled binaries");
 }
 
@@ -331,3 +388,4 @@ exports.default = async function (context) {
 
 exports.verifyWindowsOnnxRuntimePrivatized = verifyWindowsOnnxRuntimePrivatized;
 exports.verifyWindowsKeyListener = verifyWindowsKeyListener;
+exports.verifyLinuxNativeHelpers = verifyLinuxNativeHelpers;

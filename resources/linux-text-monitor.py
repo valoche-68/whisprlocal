@@ -107,6 +107,45 @@ def _parse_pid(value):
     return pid if 0 < pid <= 2**31 - 1 else 0
 
 
+def _accessible_identity(accessible):
+    """Return a comparable (owner, object_path) tuple when available."""
+    try:
+        path = getattr(accessible, "path", None)
+        if not path:
+            return None
+        owner = None
+        app = getattr(accessible, "app", None)
+        if app is None and hasattr(accessible, "get_application"):
+            try:
+                app = accessible.get_application()
+            except Exception:
+                app = None
+        if app is not None:
+            owner = getattr(app, "bus_name", None)
+        if not owner and hasattr(accessible, "get_process_id"):
+            try:
+                pid = accessible.get_process_id()
+                if pid and pid > 0:
+                    owner = ("pid", pid)
+            except Exception:
+                pass
+        if owner is not None:
+            return (owner, path)
+    except Exception:
+        pass
+    return None
+
+
+def _is_same_accessible(source, target):
+    if source is None or target is None:
+        return False
+    if source == target:
+        return True
+    source_id = _accessible_identity(source)
+    target_id = _accessible_identity(target)
+    return source_id is not None and source_id == target_id
+
+
 def main():
     probe_editable = len(sys.argv) >= 2 and sys.argv[1] == "--probe-editable"
     target_pid = _parse_pid(sys.argv[2]) if probe_editable and len(sys.argv) >= 3 else 0
@@ -236,6 +275,8 @@ def main():
     def on_text_changed(event):
         try:
             source = event.source
+            if not _is_same_accessible(source, focused):
+                return
             ti = source.get_text_iface()
             if ti is None:
                 return

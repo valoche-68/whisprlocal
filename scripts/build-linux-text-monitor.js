@@ -62,6 +62,11 @@ function isBinaryUpToDate({ binaryExists, sourceExists, savedHash, currentHash, 
   return savedHash === currentHash;
 }
 
+function isCIEnv(env = process.env) {
+  const value = env.CI;
+  return Boolean(value && value !== "0" && value !== "false");
+}
+
 /**
  * With headers installed, a failed compile is a broken source, which CI must
  * not paper over with a release.
@@ -196,7 +201,8 @@ async function main() {
     log("AT-SPI2 development headers not found, cannot compile locally");
   }
 
-  const steps = obtainSteps({ canCompile: Boolean(pkgFlags), inCI: Boolean(process.env.CI) });
+  const inCI = isCIEnv(process.env);
+  const steps = obtainSteps({ canCompile: Boolean(pkgFlags), inCI });
   for (const step of steps) {
     if (step === "compile" && tryCompile(pkgFlags)) return;
     if (step === "download") {
@@ -209,8 +215,12 @@ async function main() {
     }
   }
 
-  if (!steps.includes("download")) {
-    console.error("[linux-text-monitor] Compilation failed; refusing a prebuilt fallback in CI.");
+  if (inCI) {
+    console.error(
+      !steps.includes("download")
+        ? "[linux-text-monitor] Compilation failed; refusing a prebuilt fallback in CI."
+        : "[linux-text-monitor] Could not obtain Linux text monitor binary in CI."
+    );
     process.exitCode = 1;
     return;
   }
@@ -225,7 +235,8 @@ async function main() {
 if (require.main === module && process.platform === "linux") {
   main().catch((error) => {
     console.error("[linux-text-monitor] Unexpected error:", error);
+    process.exitCode = 1;
   });
 }
 
-module.exports = { downloadedHash, isBinaryUpToDate, obtainSteps };
+module.exports = { downloadedHash, isBinaryUpToDate, isCIEnv, obtainSteps };

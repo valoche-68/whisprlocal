@@ -6,13 +6,20 @@ const fs = require("fs");
 const path = require("path");
 const { linuxBaselineFlags } = require("./lib/linux-baseline-flags");
 
-if (process.platform !== "linux") process.exit(0);
-
 const projectRoot = path.resolve(__dirname, "..");
 const cSource = path.join(projectRoot, "resources", "linux-system-audio-helper.c");
 const outputDir = path.join(projectRoot, "resources", "bin");
 const outputBinary = path.join(outputDir, "linux-system-audio-helper");
 const hashFile = path.join(outputDir, ".linux-system-audio-helper.hash");
+
+function isCIEnv(env = process.env) {
+  const value = env.CI;
+  return Boolean(value && value !== "0" && value !== "false");
+}
+
+function resolveFailureExitCode(env = process.env) {
+  return isCIEnv(env) ? 1 : 0;
+}
 
 function log(message) {
   console.log(`[linux-system-audio-helper] ${message}`);
@@ -179,6 +186,8 @@ function tryCompile() {
 }
 
 function main() {
+  if (process.platform !== "linux") return;
+
   ensureDir(outputDir);
 
   if (isBinaryUpToDate()) {
@@ -188,10 +197,20 @@ function main() {
   }
 
   if (!tryCompile()) {
-    console.warn(
-      "[linux-system-audio-helper] Native Linux system audio helper is unavailable. Linux system audio capture will be disabled."
-    );
+    const exitCode = resolveFailureExitCode(process.env);
+    const message =
+      "[linux-system-audio-helper] Native Linux system audio helper is unavailable. Linux system audio capture will be disabled.";
+    if (exitCode !== 0) {
+      console.error(`${message} Refusing to continue with a missing native helper in CI.`);
+      process.exitCode = exitCode;
+    } else {
+      console.warn(message);
+    }
   }
 }
 
-main();
+if (require.main === module) {
+  main();
+}
+
+module.exports = { isCIEnv, resolveFailureExitCode };

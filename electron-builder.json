@@ -134,6 +134,10 @@
       ]
     },
     {
+      "from": "resources/linux-text-monitor.py",
+      "to": "linux-text-monitor.py"
+    },
+    {
       "from": "scripts/whisprlocal/install.sh",
       "to": "install.sh"
     }
@@ -162,7 +166,22 @@
   "deb": {
     "afterInstall": "resources/linux/after-install.sh",
     "afterRemove": "resources/linux/after-remove.sh",
-    "depends": ["ydotool", "libpipewire-0.3-0"],
+    "appArmorProfile": "resources/linux/apparmor-profile.tpl",
+    "depends": [
+      "libgtk-3-0",
+      "libnotify4",
+      "libnss3",
+      "libxss1",
+      "libxtst6",
+      "xdg-utils",
+      "libatspi2.0-0",
+      "libuuid1",
+      "libsecret-1-0",
+      "libasound2",
+      "libgbm1",
+      "ydotool",
+      "libpipewire-0.3-0"
+    ],
     "fpm": [
       "--deb-recommends",
       "ydotoold",

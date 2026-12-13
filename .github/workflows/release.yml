@@ -3,6 +3,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   build:
     if: github.ref_type == 'branch'
@@ -49,12 +52,13 @@ jobs:
           "$qemu_dir/qemu-x86_64" --version
           echo "$qemu_dir" >> "$GITHUB_PATH"
       - run: node node_modules/electron/install.js && node node_modules/ffmpeg-static/install.js
-      - run: npm run download:embedding-model -- --for-build
       - run: npm run build:linux -- --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
           ONNXRUNTIME_NODE_INSTALL: skip
-      - run: dist/linux-unpacked/resources/bin/qdrant-linux-x64 --version
+      - run: |
+          test -x dist/linux-unpacked/resources/bin/linux-text-monitor
+          dist/linux-unpacked/resources/bin/qdrant-linux-x64 --version
       - run: |
           cd dist
           test -s latest-linux.yml
@@ -90,6 +94,15 @@ jobs:
           version=${file#WhisprLocal-}; version=${version%-linux-x64.deb}
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           printf 'Independent Linux x86_64 edition. Review the artifacts and checks before publishing this draft. See the repository for English and French documentation.\n' > notes.md
-          gh release create "v$version" "release/WhisprLocal-$version-linux-x64."{deb,AppImage,tar.gz} \
-            release/latest-linux.yml release/SHA256SUMS --target "$COMMIT" --draft \
-            --title "WhisprLocal $version" --notes-file notes.md
+          assets=("release/WhisprLocal-$version-linux-x64."{deb,AppImage,tar.gz}
+            release/latest-linux.yml release/SHA256SUMS)
+          if existing=$(gh release view "v$version" --json isDraft,targetCommitish --jq '[.isDraft,.targetCommitish] | @tsv'); then
+            if [[ "$existing" != $'true\t'"$COMMIT" ]]; then
+              echo "::error::Existing release v$version does not match this draft commit."
+              exit 1
+            fi
+            gh release upload "v$version" "${assets[@]}" --clobber
+          else
+            gh release create "v$version" "${assets[@]}" --target "$COMMIT" --draft \
+              --title "WhisprLocal $version" --notes-file notes.md
+          fi

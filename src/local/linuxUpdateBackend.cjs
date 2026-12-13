@@ -48,8 +48,13 @@ class LinuxUpdateBackend extends EventEmitter {
     this.autoInstallOnAppQuit = false;
     this.isApplying = false;
     app.on("before-quit", () => {
-      if (this.autoInstallOnAppQuit && this.staged && this.isManaged && !this.isApplying)
-        this.launchApplier();
+      if (this.autoInstallOnAppQuit && this.staged && this.isManaged && !this.isApplying) {
+        try {
+          this.launchApplier({ relaunch: false });
+        } catch (err) {
+          if (this.listenerCount("error") > 0) this.emit("error", err);
+        }
+      }
     });
     try {
       this.executable = fs.realpathSync(process.execPath);
@@ -99,7 +104,8 @@ class LinuxUpdateBackend extends EventEmitter {
       throw e;
     }
   }
-  quitAndInstall() {
+  quitAndInstall(_isSilent = false, isForceRunAfter = true) {
+    const shouldRelaunch = isForceRunAfter !== false;
     if (!this.staged) throw new Error("No staged update");
     if (this.deb) {
       if (!isDebianExecutable(this.executable))
@@ -124,7 +130,7 @@ class LinuxUpdateBackend extends EventEmitter {
               return;
             }
             try {
-              app.relaunch();
+              if (shouldRelaunch) app.relaunch();
               app.quit();
               resolve();
             } catch (relaunchErr) {
@@ -137,18 +143,21 @@ class LinuxUpdateBackend extends EventEmitter {
       });
     }
     if (!this.isManaged) throw new Error("This installation does not support automatic updates");
-    this.launchApplier();
+    this.launchApplier({ relaunch: shouldRelaunch });
     app.quit();
   }
-  launchApplier() {
+  launchApplier({ relaunch = true } = {}) {
     if (this.isApplying) return;
     this.isApplying = true;
     try {
-      const child = spawn(
-        process.execPath,
-        [path.join(__dirname, "applyUpdate.cjs"), String(process.pid), this.base, this.staged],
-        { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, detached: true, stdio: "ignore" }
-      );
+      const args = [path.join(__dirname, "applyUpdate.cjs")];
+      if (!relaunch) args.push("--no-relaunch");
+      args.push(String(process.pid), this.base, this.staged);
+      const child = spawn(process.execPath, args, {
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+        detached: true,
+        stdio: "ignore",
+      });
       child.unref();
     } catch (err) {
       this.isApplying = false;

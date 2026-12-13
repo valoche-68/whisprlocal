@@ -1,8 +1,14 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
+const { spawn, execFileSync } = require("node:child_process");
 const Module = require("node:module");
 const { EventEmitter } = require("node:events");
 const target = require.resolve("../../src/local/linuxUpdateBackend.cjs");
+const applyUpdatePath = require.resolve("../../src/local/applyUpdate.cjs");
+const { parseArgs } = require("../../src/local/applyUpdate.cjs");
 
 const debList = "/var/lib/dpkg/info/whisprlocal.list";
 const debExecutable = "/opt/WhisprLocal/whisprlocal-app";
@@ -175,7 +181,7 @@ test("an invalid install marker cannot enable archive updates", async () => {
   assert.deepEqual(calls, []);
 });
 
-test("downloaded managed update applies once on quit only when enabled", async () => {
+test("downloaded managed update applies once on quit without relaunch only when enabled", async () => {
   const { backend, app, calls } = fixture({
     executable: managedExecutable,
     marker: '{"format":"unpacked"}',
@@ -186,7 +192,10 @@ test("downloaded managed update applies once on quit only when enabled", async (
   backend.autoInstallOnAppQuit = true;
   app.emit("before-quit");
   app.emit("before-quit");
-  assert.equal(calls.filter(([action]) => action === "spawn").length, 1);
+  const spawns = calls.filter(([action]) => action === "spawn");
+  assert.equal(spawns.length, 1);
+  assert.equal(spawns[0][2][1], "--no-relaunch");
+  assert.deepEqual(spawns[0][2].slice(-2), [managedBase, managedBase + "/versions/0.1.1"]);
 });
 
 test("cancelled pkexec waits for outcome, keeps staged deb, blocks overlap and allows retry", async () => {
@@ -304,4 +313,133 @@ test("managed applier spawn failure resets isApplying and keeps staged directory
     calls.map(([action]) => action),
     ["download", "stage", "spawn", "spawn", "quit"]
   );
+  const lastSpawn = calls.filter(([action]) => action === "spawn").at(-1);
+  assert.equal(lastSpawn[2].includes("--no-relaunch"), false);
+});
+
+test("quitAndInstall honors isForceRunAfter=false for managed and Debian updates", async () => {
+  const managed = fixture({
+    executable: managedExecutable,
+    marker: '{"format":"unpacked"}',
+  });
+  await managed.backend.downloadUpdate();
+  managed.backend.quitAndInstall(false, false);
+  const spawnCall = managed.calls.find(([action]) => action === "spawn");
+  assert.ok(spawnCall);
+  assert.equal(spawnCall[2][1], "--no-relaunch");
+
+  const deb = fixture({ executable: debExecutable, debInstalled: true });
+  await deb.backend.downloadUpdate();
+  await deb.backend.quitAndInstall(false, false);
+  assert.deepEqual(deb.calls, [
+    ["download", "deb"],
+    ["exec", "pkexec", ["/usr/bin/dpkg", "-i", "/tmp/update.deb"]],
+    ["quit"],
+  ]);
+});
+
+test("before-quit spawn error does not crash shutdown and resets isApplying", async () => {
+  const { backend, app } = fixture({
+    executable: managedExecutable,
+    marker: '{"format":"unpacked"}',
+    spawn: () => {
+      throw new Error("spawn EAGAIN");
+    },
+  });
+  const errors = [];
+  backend.on("error", (err) => errors.push(err));
+  await backend.downloadUpdate();
+  backend.autoInstallOnAppQuit = true;
+  assert.doesNotThrow(() => app.emit("before-quit"));
+  assert.equal(backend.isApplying, false);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /spawn EAGAIN/);
+});
+
+test("applyUpdate.cjs parseArgs handles relaunch flags and validates inputs", () => {
+  assert.deepEqual(parseArgs(["1234", "/opt/base", "/opt/base/versions/0.5.2"]), {
+    pid: 1234,
+    base: "/opt/base",
+    target: "/opt/base/versions/0.5.2",
+    relaunch: true,
+  });
+  assert.deepEqual(parseArgs(["--no-relaunch", "1234", "/opt/base", "/opt/base/versions/0.5.2"]), {
+    pid: 1234,
+    base: "/opt/base",
+    target: "/opt/base/versions/0.5.2",
+    relaunch: false,
+  });
+  assert.deepEqual(parseArgs(["--relaunch", "1234", "/opt/base", "/opt/base/versions/0.5.2"]), {
+    pid: 1234,
+    base: "/opt/base",
+    target: "/opt/base/versions/0.5.2",
+    relaunch: true,
+  });
+  assert.throws(
+    () => parseArgs(["1", "/opt/base", "/opt/base/versions/0.5.2"]),
+    /Invalid parent PID/
+  );
+  assert.throws(() => parseArgs(["--no-relaunch", "1234", "/opt/base"]), /Missing update paths/);
+});
+
+async function makeManagedInstallFixture(t) {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), "wl-apply-update-"));
+  t.after(() => fs.rm(temp, { recursive: true, force: true }));
+  const base = path.join(temp, "install");
+  const oldDir = path.join(base, "versions", "0.5.1");
+  const newDir = path.join(base, "versions", "0.5.2");
+  const launchMarker = path.join(temp, "launched.txt");
+  await fs.mkdir(oldDir, { recursive: true });
+  await fs.mkdir(newDir, { recursive: true });
+  await fs.writeFile(path.join(oldDir, "whisprlocal"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  await fs.writeFile(
+    path.join(newDir, "whisprlocal"),
+    `#!/bin/sh\nprintf 'ran:%s\\n' "\${ELECTRON_RUN_AS_NODE:-unset}" > "${launchMarker}"\n`,
+    { mode: 0o755 }
+  );
+  await fs.symlink(oldDir, path.join(base, "current"));
+  return { base, oldDir, newDir, launchMarker };
+}
+
+async function getExitedPid() {
+  const dummy = spawn(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore" });
+  const pid = dummy.pid;
+  await new Promise((resolve) => dummy.once("exit", resolve));
+  return pid;
+}
+
+test("applyUpdate.cjs switches version without relaunching when --no-relaunch is passed", async (t) => {
+  const { base, oldDir, newDir, launchMarker } = await makeManagedInstallFixture(t);
+  const deadPid = await getExitedPid();
+  execFileSync(
+    process.execPath,
+    [applyUpdatePath, "--no-relaunch", String(deadPid), base, newDir],
+    {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    }
+  );
+  assert.equal(await fs.realpath(path.join(base, "current")), newDir);
+  assert.equal(await fs.realpath(path.join(base, "previous")), oldDir);
+  await new Promise((r) => setTimeout(r, 150));
+  await assert.rejects(fs.access(launchMarker), { code: "ENOENT" });
+});
+
+test("applyUpdate.cjs switches version and relaunches without ELECTRON_RUN_AS_NODE by default", async (t) => {
+  const { base, oldDir, newDir, launchMarker } = await makeManagedInstallFixture(t);
+  const deadPid = await getExitedPid();
+  execFileSync(process.execPath, [applyUpdatePath, String(deadPid), base, newDir], {
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+  });
+  assert.equal(await fs.realpath(path.join(base, "current")), newDir);
+  assert.equal(await fs.realpath(path.join(base, "previous")), oldDir);
+  let marker = null;
+  for (let i = 0; i < 40; i++) {
+    try {
+      marker = await fs.readFile(launchMarker, "utf8");
+      break;
+    } catch {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+  assert.equal(marker, "ran:unset\n");
 });

@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const {
   downloadedHash,
   isBinaryUpToDate,
+  isCIEnv,
   obtainSteps,
 } = require("../../scripts/build-linux-text-monitor");
 
@@ -59,4 +60,13 @@ test("a binary with no recorded hash is rebuilt", () => {
 
 test("a binary with no source beside it is kept", () => {
   assert.equal(isBinaryUpToDate(state({ sourceExists: false, savedHash: null })), true);
+});
+
+test("isCIEnv recognizes truthy CI flags and ignores explicit false/zero", () => {
+  assert.equal(isCIEnv({ CI: "true" }), true);
+  assert.equal(isCIEnv({ CI: "1" }), true);
+  assert.equal(isCIEnv({ CI: "false" }), false);
+  assert.equal(isCIEnv({ CI: "0" }), false);
+  assert.equal(isCIEnv({ CI: "" }), false);
+  assert.equal(isCIEnv({}), false);
 });

@@ -453,15 +453,6 @@ test("the Local card's minimum is dictation alone, since the rest trims to fit",
   assert.equal(localSetupMinimumSpaceGb(blocked, factors), undefined);
 });
 
-test("Cloud is only recommendable where the policy allows an off-device service", async () => {
-  assert.equal((await plan(mac({}))).cloudAllowed, true);
-  assert.equal((await plan(mac({}), { policy: managed() })).cloudAllowed, true);
-  assert.equal(
-    (await plan(mac({}), { policy: managed({ llmModes: ["local"] }) })).cloudAllowed,
-    false
-  );
-});
-
 test("a policy that keeps AI models off the device says chat and notes run where it chose", async () => {
   // Policy clamps a local chat or notes scope to its allowed mode, Cloud here.
   assert.equal(

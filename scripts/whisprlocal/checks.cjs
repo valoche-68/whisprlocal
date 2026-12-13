@@ -78,6 +78,7 @@ files.push(
   "test/scripts/downloadWhisperCpp.test.js",
   "test/helpers/llamaPromptLookup.test.js",
   "test/components/orukeetOrganization.test.js",
+  "test/config/localSetup.test.js",
   "test/config/cleanupPromptProfiles.test.js",
   "test/services/localCleanupPromptProfile.test.js",
   "test/utils/cleanupOutput.test.js",

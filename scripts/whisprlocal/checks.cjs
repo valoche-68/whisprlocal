@@ -18,6 +18,7 @@ files.push(
   "test/helpers/secretKeys.test.js",
   "test/helpers/localEditionDatabase.test.js",
   "test/helpers/updater.test.js",
+  "test/hooks/useUpdaterInstallation.test.js",
   "test/helpers/kdeRetiredAgentShortcut.test.js",
   "test/helpers/qdrantManager.test.js",
   "test/helpers/uiLanguageStartup.test.js",

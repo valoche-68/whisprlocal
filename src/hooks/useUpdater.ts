@@ -35,6 +35,7 @@ let globalState: UpdateState = {
 
 const stateListeners = new Set<(state: UpdateState) => void>();
 let listenersRegistered = false;
+let installRequestPending = false;
 const cleanupFunctions: Array<() => void> = [];
 
 function notifyListeners() {
@@ -137,7 +138,11 @@ function registerEventListeners() {
 
   if (window.electronAPI.onUpdateError) {
     const dispose = window.electronAPI.onUpdateError(() => {
-      updateGlobalState({ isChecking: false, isDownloading: false, isInstalling: false });
+      updateGlobalState({
+        isChecking: false,
+        isDownloading: false,
+        ...(installRequestPending ? {} : { isInstalling: false }),
+      });
     });
     if (dispose) cleanupFunctions.push(dispose);
   }
@@ -217,18 +222,21 @@ export function useUpdater() {
       throw new Error("No update available to install");
     }
 
+    if (installRequestPending) throw new Error("Update installation already in progress");
+
+    installRequestPending = true;
     updateGlobalState({ isInstalling: true });
     isInstallingRef.current = true;
 
     try {
       const result = await window.electronAPI.installUpdate();
-      if (!result.success && result.code) {
+      if (!result.success) {
         throw Object.assign(new Error(result.message), { code: result.code });
       }
 
       // Settings raises its own "almost there" dialog when the restart stalls.
       setTimeout(() => {
-        if (isInstallingRef.current) {
+        if (isInstallingRef.current && !installRequestPending) {
           isInstallingRef.current = false;
           updateGlobalState({ isInstalling: false });
         }
@@ -237,6 +245,8 @@ export function useUpdater() {
       isInstallingRef.current = false;
       updateGlobalState({ isInstalling: false });
       throw error;
+    } finally {
+      installRequestPending = false;
     }
   }, [state.status.updateDownloaded]);
 

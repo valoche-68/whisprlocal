@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { useTranslation } from "react-i18next";
 import { ArrowUpDown } from "./icons";
 import { LOCAL_MODELS_CHANGED_EVENT } from "../hooks/useModelDownload";
+import { clearMissingLocalModelSelections } from "../stores/settingsStore";
 import { formatHotkeyLabel } from "../utils/hotkeys";
 import { Button } from "./ui/button";
 import { SettingsPanel, SettingsPanelRow, SettingsRow } from "./ui/SettingsSection";
@@ -300,10 +301,15 @@ export default function LocalAccessibility({
         notifySharedModelsChanged();
         return;
       }
-      const result = await request<unknown>("model", kind, action, id);
+      const result = await request<string | { shared?: boolean }>("model", kind, action, id);
       const lists = await fetchModels();
       if (action === "remove") {
-        // Recognition and stock translation files are shared: let the other pickers re-read.
+        if (kind === "recognition") {
+          clearMissingLocalModelSelections((modelId) => modelId !== id, "whisper");
+          clearMissingLocalModelSelections((modelId) => modelId !== id, "parakeet");
+        } else if (kind === "translation" && typeof result === "object" && result?.shared) {
+          clearMissingLocalModelSelections((modelId) => modelId !== id, "llm");
+        }
         if (kind !== "voice") notifySharedModelsChanged();
         return;
       }

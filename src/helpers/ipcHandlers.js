@@ -6455,12 +6455,17 @@ class IPCHandlers {
 
       // Stop services before deleting files they hold open
       try {
+        await this.stopAccessibilityForReset?.();
+      } catch (e) {
+        errors.push(`Accessibility stop: ${e.message}`);
+      }
+      try {
         await this.parakeetManager?.stopServer();
       } catch (e) {
         errors.push(`Parakeet stop: ${e.message}`);
       }
       try {
-        this.whisperManager?.stopServer();
+        await this.whisperManager?.stopServer();
       } catch (e) {
         errors.push(`Whisper stop: ${e.message}`);
       }
@@ -6532,14 +6537,14 @@ class IPCHandlers {
 
       // Delete downloaded models
       try {
-        const { getModelsDirForService } = require("./modelDirUtils");
-        const whisperDir = getModelsDirForService("whisper");
-        if (fs.existsSync(whisperDir)) fs.rmSync(whisperDir, { recursive: true, force: true });
+        const result = await this.whisperManager?.deleteAllWhisperModels();
+        if (result?.success === false) errors.push(`Whisper models: ${result.error}`);
       } catch (e) {
         errors.push(`Whisper models: ${e.message}`);
       }
       try {
-        await this.parakeetManager?.deleteAllParakeetModels();
+        const result = await this.parakeetManager?.deleteAllParakeetModels();
+        if (result?.success === false) errors.push(`Parakeet models: ${result.error}`);
       } catch (e) {
         errors.push(`Parakeet models: ${e.message}`);
       }
@@ -6608,6 +6613,13 @@ class IPCHandlers {
           "installed-models.json",
           "model-registry.json",
           "model-registry.json.backup",
+          "renderer-preferences.json",
+          "migration-report.json",
+          "self-hosted-origins.json",
+          "accessibility.json",
+          ".gpu-pack-migration-notice",
+          ".gpu-pack-orphan-flagged",
+          ".whisper-gpu-retry-version",
           PAID_KEY_CHECKS_FILE,
         ]) {
           fs.rmSync(path.join(app.getPath("userData"), fileName), { force: true });
@@ -6631,7 +6643,7 @@ class IPCHandlers {
       // "connectors" holds encrypted connector logins (Slack, Gmail), all
       // revoked above. "skills" holds the user's assistant skills, and
       // "skill-versions" the copies Undo restores.
-      for (const directoryName of ["bin", "llama-cpp", "connectors", "skills", "skill-versions"]) {
+      for (const directoryName of ["bin", "llama-cpp", "connectors", "skills", "skill-versions", "accessibility"]) {
         try {
           fs.rmSync(path.join(app.getPath("userData"), directoryName), {
             recursive: true,
@@ -6646,6 +6658,8 @@ class IPCHandlers {
       } catch (e) {
         errors.push(`Launch at login: ${e.message}`);
       }
+
+      require("../local/networkPolicy.cjs").setConfigured([]);
 
       // Clear browser-held account/session state, including cookies, IndexedDB,
       // Cache Storage and localStorage persisted by any app window.

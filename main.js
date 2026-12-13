@@ -657,6 +657,7 @@ async function startApp() {
         },
         livePolicy: () => ipcHandlers.effectivePolicyManager.getCurrent(),
       });
+      ipcHandlers.stopAccessibilityForReset = accessibility.dispose;
       sidecarRegistry.register("accessibility", accessibility.dispose);
     } catch (error) {
       console.error("Local accessibility initialization failed:", error.message);

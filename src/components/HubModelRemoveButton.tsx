@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { LOCAL_MODELS_CHANGED_EVENT } from "../hooks/useModelDownload";
 import { IMPORTED_LOCAL_PROVIDER_ID } from "../models/importedLocalModel";
+import { clearMissingLocalModelSelections } from "../stores/settingsStore";
 import type { HuggingFaceModelKind } from "../types/electron";
 import { Trash2 } from "./icons";
 import { Button } from "./ui/button";
@@ -41,6 +42,13 @@ export default function HubModelRemoveButton({
             );
       if (!result || result.error || ("success" in result && !result.success)) {
         throw new Error(result?.error || t("accessibility.removeModel.failed"));
+      }
+      if (kind === "whisper") {
+        clearMissingLocalModelSelections((modelId) => modelId !== slot, "whisper");
+      } else if (kind === "language") {
+        clearMissingLocalModelSelections(
+          (modelId) => modelId !== `${IMPORTED_LOCAL_PROVIDER_ID}:${slot}`
+        );
       }
       window.dispatchEvent(new Event(LOCAL_MODELS_CHANGED_EVENT));
       onRemoved();

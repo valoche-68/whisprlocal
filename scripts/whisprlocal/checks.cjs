@@ -59,6 +59,7 @@ files.push(
   "test/helpers/parakeetModelManifest.test.js",
   "test/helpers/parakeetModelDeletion.test.js",
   "test/helpers/retiredLocalModels.test.js",
+  "test/helpers/deviceCleanupContract.test.js",
   "test/helpers/parakeetModelRegistry.test.js",
   "test/helpers/parakeetWsStartup.test.js",
   "test/helpers/mainWindowPlacementCoordinator.test.js",

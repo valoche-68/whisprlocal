@@ -42,6 +42,9 @@ test("explicit device cleanup covers models, credentials, caches, and browser se
     "installed-models.json",
     "model-registry.json",
     "model-registry.json.backup",
+    "renderer-preferences.json",
+    "self-hosted-origins.json",
+    "accessibility.json",
   ])
     assert.ok(source.includes(`"${fileName}"`), `device cleanup removes ${fileName}`);
 
@@ -59,6 +62,7 @@ test("Reset app removes the skills folder and its versions folder", () => {
     "connectors",
     "skills",
     "skill-versions",
+    "accessibility",
   ]);
 });
 
@@ -83,7 +87,7 @@ test("device cleanup revokes every stored connector login before the files and r
 
   for (const later of [
     "this.databaseManager?.db?.close()",
-    'for (const directoryName of ["bin", "llama-cpp", "connectors", "skills", "skill-versions"])',
+    'for (const directoryName of ["bin", "llama-cpp", "connectors", "skills", "skill-versions", "accessibility"])',
   ]) {
     const at = source.indexOf(later);
     assert.ok(at >= 0, `device cleanup still contains ${later}`);

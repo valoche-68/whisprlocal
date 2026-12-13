@@ -108,3 +108,182 @@ test("migration preserves private space and colliding account/team folders witho
     db.close();
   }
 });
+
+test("profile migration preserves v1.12 settings, skills, prewarm env, and survives initialize.js + settingsStore", async (t) => {
+  const vm = require("node:vm");
+  const { createRendererServer, installBrowserGlobals } = require("../lib/rendererTestHarness");
+  const { resolvePrewarmModel } = await import("../../src/helpers/localServerPolicy.js");
+  const dotenv = require("dotenv");
+
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), "wl-profile-v112-"));
+  t.after(() => fs.rm(temp, { recursive: true, force: true }));
+  const source = path.join(temp, "old");
+  const target = path.join(temp, "new");
+  await fs.mkdir(path.join(source, "Local Storage", "leveldb"), { recursive: true });
+  const level = new ClassicLevel(path.join(source, "Local Storage", "leveldb"), {
+    keyEncoding: "buffer",
+    valueEncoding: "buffer",
+  });
+  await level.open();
+  for (const [k, v] of Object.entries({
+    _providerSettingsMigrated: "1",
+    meetingFollowsTranscription: "false",
+    meetingFollowsReasoning: "false",
+    uploadTranscriptionMigrated: "true",
+    uploadSelfHostedMigrated: "true",
+    _agentModeMigrated: "1",
+    _promptsMigrated: "1",
+    _llmScopeKeysMigrated: "1",
+    _dictationAgentSeeded: "1",
+    transcriptionMode: "self-hosted",
+    useLocalWhisper: "false",
+    remoteTranscriptionUrl: "http://stt.lan:8178/v1",
+    remoteTranscriptionModel: "whisper-large-v3",
+    whisperModel: "base",
+    meetingTranscriptionMode: "local",
+    meetingUseLocalWhisper: "true",
+    meetingWhisperModel: "large-q5",
+    meetingLocalTranscriptionProvider: "nvidia",
+    meetingParakeetModel: "parakeet-tdt-0.6b-v3",
+    uploadTranscriptionMode: "local",
+    uploadUseLocalWhisper: "true",
+    uploadWhisperModel: "medium",
+    uploadLocalTranscriptionProvider: "cohere",
+    uploadCohereModel: "cohere-transcribe-03-2026",
+    defaultSummaryTemplateId: "tpl-custom-1",
+    transcriptionModelByProvider: JSON.stringify({ "dictation:custom": "whisper-large-v3" }),
+    reasoningModelByProvider: JSON.stringify({ "cleanup:qwen": "qwen3-4b" }),
+    "customPrompt.cleanup": "Clean carefully.",
+    "customPrompt.dictationAgent": "Be direct.",
+    "customPrompt.translate": "Translate accurately.",
+    "customPrompt.chatAgent": "Answer concisely.",
+    sessionToken: "secret-session",
+  })) {
+    await level.put(Buffer.from("_file://\x00\x01" + k), Buffer.from("\x01" + v));
+  }
+  await level.close();
+
+  // Skills on disk + versions + SQLite skills table with cloud sync columns.
+  await fs.mkdir(path.join(source, "skills", "custom-helper"), { recursive: true });
+  await fs.writeFile(
+    path.join(source, "skills", "custom-helper", "SKILL.md"),
+    "---\nname: custom-helper\ndescription: Local helper\n---\nHelp locally.\n"
+  );
+  await fs.mkdir(path.join(source, "skill-versions", "custom-helper", "1"), { recursive: true });
+  await fs.writeFile(
+    path.join(source, "skill-versions", "custom-helper", "1", "SKILL.md"),
+    "---\nname: custom-helper\ndescription: Local helper v1\n---\nHelp v1.\n"
+  );
+  await fs.writeFile(
+    path.join(source, "skill-versions", "custom-helper", "1.json"),
+    JSON.stringify({ id: 1 })
+  );
+  const db = new Sqlite(path.join(source, "transcriptions.db"));
+  db.exec(`
+    CREATE TABLE skills(
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      content_hash TEXT,
+      cloud_id TEXT,
+      synced_hash TEXT
+    );
+    INSERT INTO skills VALUES(1,'custom-helper',1,'abc123','cloud-skill-1','abc123');
+  `);
+  db.close();
+
+  await fs.writeFile(
+    path.join(source, ".env"),
+    [
+      "CLEANUP_PROVIDER=local",
+      "LOCAL_CLEANUP_MODEL=qwen3-4b",
+      "DICTATION_AGENT_PROVIDER=local",
+      "LOCAL_DICTATION_AGENT_MODEL=qwen3-4b",
+      "OPENAI_API_KEY=secret-cloud-key",
+    ].join("\n") + "\n"
+  );
+
+  await migrate({ source, target, backupRoot: path.join(temp, "backups") });
+
+  // Verify skills and skill-versions were copied and cloud columns scrubbed in SQLite.
+  assert.match(
+    await fs.readFile(path.join(target, "skills", "custom-helper", "SKILL.md"), "utf8"),
+    /Help locally\./
+  );
+  assert.match(
+    await fs.readFile(
+      path.join(target, "skill-versions", "custom-helper", "1", "SKILL.md"),
+      "utf8"
+    ),
+    /Help v1\./
+  );
+  const migratedDb = new Sqlite(path.join(target, "transcriptions.db"));
+  t.after(() => migratedDb.close());
+  assert.deepEqual(
+    migratedDb.prepare("SELECT name, enabled, cloud_id, synced_hash FROM skills").get(),
+    { name: "custom-helper", enabled: 1, cloud_id: null, synced_hash: null }
+  );
+
+  // Verify .env preserves prewarm provider variables and excludes cloud API keys.
+  const migratedEnv = dotenv.parse(await fs.readFile(path.join(target, ".env"), "utf8"));
+  assert.equal(migratedEnv.CLEANUP_PROVIDER, "local");
+  assert.equal(migratedEnv.LOCAL_CLEANUP_MODEL, "qwen3-4b");
+  assert.equal(migratedEnv.DICTATION_AGENT_PROVIDER, "local");
+  assert.equal(migratedEnv.LOCAL_DICTATION_AGENT_MODEL, "qwen3-4b");
+  assert.equal(migratedEnv.OPENAI_API_KEY, undefined);
+  assert.equal(
+    resolvePrewarmModel({
+      cleanupProvider: migratedEnv.CLEANUP_PROVIDER,
+      cleanupModel: migratedEnv.LOCAL_CLEANUP_MODEL,
+      dictationAgentProvider: migratedEnv.DICTATION_AGENT_PROVIDER,
+      dictationAgentModel: migratedEnv.LOCAL_DICTATION_AGENT_MODEL,
+    }),
+    "qwen3-4b"
+  );
+
+  // Run full startup chain: renderer-preferences.json -> initialize.js -> settingsStore.ts.
+  const migratedPrefs = JSON.parse(
+    await fs.readFile(path.join(target, "renderer-preferences.json"), "utf8")
+  );
+  assert.equal(migratedPrefs.sessionToken, undefined);
+
+  const { storage } = installBrowserGlobals(t);
+  let consumed = false;
+  globalThis.window.electronAPI = {
+    readMigrationPreferences: () => (consumed ? {} : migratedPrefs),
+    consumeMigrationPreferences: () => {
+      consumed = true;
+    },
+  };
+  const initSource = await fs.readFile(
+    path.join(__dirname, "../../src/local/initialize.js"),
+    "utf8"
+  );
+  vm.runInNewContext(initSource, { URL, localStorage: storage, window: globalThis.window });
+  assert.equal(consumed, true);
+
+  const vite = await createRendererServer(t, { cachePrefix: "wl-migration-chain-" });
+  const { useSettingsStore } = await vite.ssrLoadModule("/stores/settingsStore.ts");
+  const state = useSettingsStore.getState();
+
+  assert.equal(state.transcriptionMode, "self-hosted");
+  assert.equal(state.useLocalWhisper, false);
+  assert.equal(state.remoteTranscriptionUrl, "http://stt.lan:8178/v1");
+  assert.equal(state.whisperModel, "base");
+  assert.equal(state.meetingTranscriptionMode, "local");
+  assert.equal(state.meetingWhisperModel, "large-q5");
+  assert.equal(state.meetingLocalTranscriptionProvider, "nvidia");
+  assert.equal(state.meetingParakeetModel, "parakeet-tdt-0.6b-v3");
+  assert.equal(state.uploadTranscriptionMode, "local");
+  assert.equal(state.uploadUseLocalWhisper, true);
+  assert.equal(state.uploadWhisperModel, "medium");
+  assert.equal(state.uploadLocalTranscriptionProvider, "cohere");
+  assert.equal(state.uploadCohereModel, "cohere-transcribe-03-2026");
+  assert.equal(state.defaultSummaryTemplateId, "tpl-custom-1");
+  assert.deepEqual(state.transcriptionModelByProvider, { "dictation:custom": "whisper-large-v3" });
+  assert.deepEqual(state.reasoningModelByProvider, { "cleanup:qwen": "qwen3-4b" });
+  assert.equal(state.customPrompts.cleanup, "Clean carefully.");
+  assert.equal(state.customPrompts.dictationAgent, "Be direct.");
+  assert.equal(state.customPrompts.translate, "Translate accurately.");
+  assert.equal(state.customPrompts.chatAgent, "Answer concisely.");
+});

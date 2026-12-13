@@ -498,3 +498,48 @@ test("removing one language model releases the server before unlinking it", asyn
   await assert.rejects(fs.access(file), { code: "ENOENT" });
   assert.equal(manager.currentServerModelId, null);
 });
+
+test("deleteAllModels refuses active downloads or busy inference and stops llama-server before removing files", async (t) => {
+  electronHome = await fs.mkdtemp(path.join(os.tmpdir(), "whisprlocal-delete-all-"));
+  const home = electronHome;
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const manager = loadModelManager();
+  manager.ensureInitialized();
+  const file = path.join(manager.modelsDir, "qwen3.5-2b-q4_k_m.gguf");
+  await fs.mkdir(manager.modelsDir, { recursive: true });
+  await fs.writeFile(file, Buffer.alloc(1_000_001));
+
+  let stoppedBeforeDelete = false;
+  manager.currentServerModelId = "qwen3.5-2b-q4_k_m";
+  manager.serverManager.stop = async () => {
+    await fs.access(file);
+    stoppedBeforeDelete = true;
+  };
+
+  // Active download must abort deletion without stopping the server or deleting files.
+  manager.activeDownloads.set("qwen3.5-2b-q4_k_m", Promise.resolve());
+  await assert.rejects(manager.deleteAllModels(), { code: "DOWNLOAD_IN_PROGRESS" });
+  await fs.access(file);
+  assert.equal(stoppedBeforeDelete, false);
+  manager.activeDownloads.clear();
+
+  // Active inference / startup must also refuse bulk deletion.
+  manager.serverManager.activeRequest = {};
+  await assert.rejects(manager.deleteAllModels(), { code: "SERVER_BUSY" });
+  await fs.access(file);
+  assert.equal(stoppedBeforeDelete, false);
+  manager.serverManager.activeRequest = null;
+
+  manager.serverManager.startupPromise = Promise.resolve();
+  await assert.rejects(manager.deleteAllModels(), { code: "SERVER_BUSY" });
+  await fs.access(file);
+  assert.equal(stoppedBeforeDelete, false);
+  manager.serverManager.startupPromise = null;
+
+  // Idle server is stopped before deletion, and currentServerModelId is cleared.
+  await manager.deleteAllModels();
+  assert.equal(stoppedBeforeDelete, true);
+  assert.equal(manager.currentServerModelId, null);
+  await assert.rejects(fs.access(file), { code: "ENOENT" });
+  await fs.access(manager.modelsDir);
+});

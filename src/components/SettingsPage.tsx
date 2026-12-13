@@ -1851,25 +1851,38 @@ export default function SettingsPage({
       onConfirm: async () => {
         setIsRemovingModels(true);
         try {
-          const results = await Promise.allSettled([
+          const [whisperResult, parakeetResult, llmResult] = await Promise.allSettled([
             window.electronAPI?.deleteAllWhisperModels?.(),
             window.electronAPI?.deleteAllParakeetModels?.(),
             window.electronAPI?.modelDeleteAll?.(),
           ]);
 
-          const anyFailed = results.some(
-            (r) =>
-              r.status === "rejected" || (r.status === "fulfilled" && r.value && !r.value.success)
-          );
+          const results = [whisperResult, parakeetResult, llmResult];
+          const succeeded = (
+            r: PromiseSettledResult<{ success?: boolean } | undefined>
+          ) => r.status === "fulfilled" && (!r.value || r.value.success !== false);
+          const anyFailed = results.some((r) => !succeeded(r));
+          const anySucceeded = results.some(succeeded);
+
+          if (succeeded(whisperResult)) {
+            clearMissingLocalModelSelections(() => false, "whisper");
+          }
+          if (succeeded(parakeetResult)) {
+            clearMissingLocalModelSelections(() => false, "parakeet");
+          }
+          if (succeeded(llmResult)) {
+            clearMissingLocalModelSelections(() => false, "llm");
+          }
 
           if (anyFailed) {
+            if (anySucceeded) {
+              window.dispatchEvent(new Event("openwhispr-models-cleared"));
+            }
             showAlertDialog({
               title: t("settingsPage.developer.removeModels.failedTitle"),
               description: t("settingsPage.developer.removeModels.failedDescription"),
             });
           } else {
-            // Every local model is gone, so no local selection can still resolve.
-            clearMissingLocalModelSelections(() => false);
             discardPendingLocalSetup();
             window.dispatchEvent(new Event("openwhispr-models-cleared"));
             showAlertDialog({

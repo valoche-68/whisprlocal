@@ -39,6 +39,10 @@ test("skips while a transcription is already warming the server", () => {
   assert.equal(shouldRewarmOnWake({ ...base, transcribing: true }), false);
 });
 
+test("skips when the server is not running (e.g. idle-unloaded)", () => {
+  assert.equal(shouldRewarmOnWake({ ...base, isRunning: false }), false);
+});
+
 test("skips while another wake re-warm is already in flight", () => {
   assert.equal(shouldRewarmOnWake({ ...base, rewarmInFlight: true }), false);
 });
@@ -79,6 +83,8 @@ function fellBackManager({ gpuUp }) {
 
   const starts = [];
   manager.stopServer = async () => {
+    sm.process = null;
+    sm.ready = false;
     manager.currentServerModel = null;
   };
   manager.startServer = async (modelName, options) => {
@@ -89,11 +95,15 @@ function fellBackManager({ gpuUp }) {
       sm.useCuda = options.useCuda;
       sm.gpuFallbackActive = false;
     }
+    sm.process = {};
+    sm.ready = true;
     manager.currentServerModel = modelName;
     return { success: true };
   };
 
   fallBack();
+  sm.process = {};
+  sm.ready = true;
   manager.currentServerModel = "tiny";
   return { manager, starts };
 }
@@ -303,6 +313,8 @@ test("the delayed retry brings CUDA back from Vulkan", async (t) => {
   };
   const starts = [];
   manager.stopServer = async () => {
+    sm.process = null;
+    sm.ready = false;
     manager.currentServerModel = null;
   };
   manager.startServer = async (modelName, options) => {
@@ -313,10 +325,14 @@ test("the delayed retry brings CUDA back from Vulkan", async (t) => {
       sm.useCuda = options.useCuda;
       sm.useVulkan = options.useVulkan;
     }
+    sm.process = {};
+    sm.ready = true;
     manager.currentServerModel = modelName;
     return { success: true };
   };
   landOnVulkan();
+  sm.process = {};
+  sm.ready = true;
   manager.currentServerModel = "tiny";
 
   assert.equal(await manager.onWakeFromSleep(), true);
@@ -365,6 +381,8 @@ test("a remembered failure (the backend never worked) is not retried on wake", a
   manager.setGpuBinaryManagers({ cuda: { isDownloaded: () => true } });
   process.env.WHISPER_GPU_FAILED = "cuda";
   manager.serverManager.emit("cuda-fallback", { proven: false });
+  manager.serverManager.process = {};
+  manager.serverManager.ready = true;
   manager.currentServerModel = "tiny";
   let started = false;
   manager.startServer = async () => {
@@ -374,4 +392,108 @@ test("a remembered failure (the backend never worked) is not retried on wake", a
 
   assert.equal(await manager.onWakeFromSleep(), false);
   assert.equal(started, false);
+});
+
+test("idle-unloaded server clears currentServerModel and is not reloaded on wake", async (t) => {
+  const { EventEmitter } = require("node:events");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const manager = new WhisperManager();
+  manager.setGpuBinaryManagers({ cuda: { isDownloaded: () => true } });
+  const sm = manager.serverManager;
+  sm.setIdleTimeoutSeconds(5);
+  sm.useCuda = true;
+  sm.ready = true;
+  sm.modelPath = "/tmp/ggml-turbo.bin";
+  const child = new EventEmitter();
+  child.exitCode = null;
+  child.kill = () => queueMicrotask(() => child.emit("close"));
+  sm.process = child;
+  manager.currentServerModel = "turbo";
+  t.after(() => sm.clearIdleTimer());
+
+  let startCalls = 0;
+  manager.startServer = async () => {
+    startCalls += 1;
+    return { success: true };
+  };
+
+  sm.resetIdleTimer();
+  t.mock.timers.tick(5000);
+  await sm.idleStopPromise;
+
+  assert.equal(sm.process, null);
+  assert.equal(sm.ready, false);
+  assert.equal(manager.currentServerModel, null);
+  assert.equal(await manager.onWakeFromSleep(), false);
+  assert.equal(startCalls, 0);
+});
+
+test("wake skips a stopped server even if currentServerModel was stale, and drops session GPU failure", async () => {
+  const manager = new WhisperManager();
+  manager.setGpuBinaryManagers({ cuda: { isDownloaded: () => true } });
+  const sm = manager.serverManager;
+  sm.useCuda = true;
+  sm.process = null;
+  sm.ready = false;
+  sm.emit("cuda-fallback", { proven: true, reason: "CUDA error" });
+  manager.currentServerModel = "turbo";
+
+  let startCalls = 0;
+  let statusChanges = 0;
+  manager.startServer = async () => {
+    startCalls += 1;
+    return { success: true };
+  };
+  manager.on("gpu-status-changed", () => statusChanges++);
+
+  assert.equal(await manager.onWakeFromSleep(), false);
+  assert.equal(startCalls, 0);
+  assert.deepEqual(manager.getFailedGpuBackends(), []);
+  assert.equal(statusChanges, 1);
+  assert.equal(manager._wakeGpuRetryTimer, null);
+});
+
+test("wake skips a server whose idle unload is already in flight", async () => {
+  const manager = new WhisperManager();
+  manager.setGpuBinaryManagers({ cuda: { isDownloaded: () => true } });
+  const sm = manager.serverManager;
+  sm.useCuda = true;
+  sm.process = {};
+  sm.ready = true;
+  sm.idleStopPromise = new Promise(() => {});
+  manager.currentServerModel = "turbo";
+
+  let startCalls = 0;
+  manager.startServer = async () => {
+    startCalls += 1;
+    return { success: true };
+  };
+
+  assert.equal(await manager.onWakeFromSleep(), false);
+  assert.equal(startCalls, 0);
+});
+
+test("idle unload during a pending wake GPU retry cancels the reload and clears the session failure", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { manager, starts } = fellBackManager({ gpuUp: () => false });
+  let statusChanges = 0;
+  manager.on("gpu-status-changed", () => statusChanges++);
+
+  await manager.onWakeFromSleep();
+  assert.deepEqual(starts, [true]);
+  assert.ok(manager._wakeGpuRetryTimer);
+
+  // Server unloads for inactivity before the 30s delayed GPU retry fires.
+  manager.serverManager.process = null;
+  manager.serverManager.ready = false;
+  manager.serverManager.emit("stopped");
+
+  assert.equal(manager.currentServerModel, null);
+  assert.equal(manager._wakeGpuRetryTimer, null);
+  assert.deepEqual(manager.getFailedGpuBackends(), []);
+  assert.ok(statusChanges >= 2);
+
+  t.mock.timers.tick(30000);
+  await flush();
+  assert.deepEqual(starts, [true]);
 });

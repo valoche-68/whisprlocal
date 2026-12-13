@@ -57,6 +57,8 @@ files.push(
   "test/helpers/plasmaWorkAreas.test.js",
   "test/helpers/localWhisperDictionary.test.js",
   "test/helpers/parakeetModelManifest.test.js",
+  "test/helpers/parakeetModelDeletion.test.js",
+  "test/helpers/retiredLocalModels.test.js",
   "test/helpers/parakeetModelRegistry.test.js",
   "test/helpers/parakeetWsStartup.test.js",
   "test/helpers/mainWindowPlacementCoordinator.test.js",

@@ -204,6 +204,7 @@ function scrubDatabase(db) {
       "transcriptions",
       "custom_dictionary",
       "snippets",
+      "skills",
       "analytics_events",
     ]) {
       if (!tables.includes(table)) continue;
@@ -214,6 +215,7 @@ function scrubDatabase(db) {
       for (const col of [
         "account_id",
         "cloud_id",
+        "synced_hash",
         "share_token",
         "updated_by_user_id",
         "owner_user_id",
@@ -245,7 +247,7 @@ async function migrate({
   await fs.mkdir(backupRoot, { recursive: true, mode: 0o700 });
   await fs.chmod(backupRoot, 0o700);
   const backup = path.join(backupRoot, stamp);
-  await fs.cp(source, backup, { recursive: true });
+  await fs.cp(source, backup, { recursive: true, verbatimSymlinks: true });
   await fs.chmod(backup, 0o700);
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), "whisprlocal-migration-"));
   await fs.chmod(temp, 0o700);
@@ -275,9 +277,12 @@ async function migrate({
     } catch (e) {
       if (e.code !== "ENOENT") throw e;
     }
-    for (const dir of ["audio", "bin"])
+    for (const dir of ["audio", "bin", "skills", "skill-versions"])
       try {
-        await fs.cp(path.join(backup, dir), path.join(staged, dir), { recursive: true });
+        await fs.cp(path.join(backup, dir), path.join(staged, dir), {
+          recursive: true,
+          verbatimSymlinks: true,
+        });
       } catch (e) {
         if (e.code !== "ENOENT") throw e;
       }
@@ -286,7 +291,7 @@ async function migrate({
       env = dotenv.parse(await fs.readFile(path.join(backup, ".env")));
     } catch {}
     const allowed =
-      /^(?:LOCAL_|WHISPER_|PARAKEET_|COHERE_|LLAMA_|DICTATION_|VOICE_AGENT_KEY$|TRANSLATION_KEY$|MEETING_KEY$|ACTIVATION_MODE$|FLOATING_ICON_AUTO_HIDE$|PANEL_START_POSITION$|START_MINIMIZED$|UI_LANGUAGE$|TRANSCRIPTION_GPU_UUID$|INTELLIGENCE_GPU_UUID$)/;
+      /^(?:LOCAL_|WHISPER_|PARAKEET_|COHERE_|LLAMA_|DICTATION_|CLEANUP_PROVIDER$|REASONING_PROVIDER$|VOICE_AGENT_KEY$|TRANSLATION_KEY$|MEETING_KEY$|ACTIVATION_MODE$|FLOATING_ICON_AUTO_HIDE$|PANEL_START_POSITION$|START_MINIMIZED$|UI_LANGUAGE$|TRANSCRIPTION_GPU_UUID$|INTELLIGENCE_GPU_UUID$)/;
     const lines = Object.entries(env)
       .filter(
         ([k]) =>
@@ -301,6 +306,7 @@ async function migrate({
     for (const entry of await fs.readdir(staged)) {
       await fs.cp(path.join(staged, entry), path.join(target, entry), {
         recursive: true,
+        verbatimSymlinks: true,
         errorOnExist: true,
         force: false,
       });

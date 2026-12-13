@@ -35,6 +35,11 @@ import {
   inheritsFallbackEndpoint,
 } from "../helpers/reasoningRouting";
 import { findStaleLocalModelKeys } from "../helpers/localModelSelections";
+import { isImportedLocalModelId } from "../models/importedLocalModel";
+import {
+  publishConfiguredLocalEndpoints,
+  registerConfiguredEndpointSource,
+} from "../utils/localEndpointsSync";
 import {
   INFERENCE_SCOPES,
   type InferenceScope,
@@ -3368,7 +3373,10 @@ export const selectResolvedLLMConfig = (
   // A local scope runs only local models. A parent moved to another mode can still
   // hold one (a mode switch keeps the model), and a scope inheriting it keeps working.
   const fallback =
-    mode === "local" && parent?.mode !== "local" && !localLlmModelIds.has(parent?.model ?? "")
+    mode === "local" &&
+    parent?.mode !== "local" &&
+    !localLlmModelIds.has(parent?.model ?? "") &&
+    !isImportedLocalModelId(parent?.model ?? "")
       ? undefined
       : parent;
 
@@ -3755,22 +3763,40 @@ export function getSettings(): SettingsState {
  */
 export function clearMissingLocalModelSelections(
   isInstalled: (modelId: string) => boolean,
-  modelType: "llm" | "whisper" | "parakeet" = "llm"
+  modelType: "llm" | "whisper" | "parakeet" | "all" = "llm"
 ): void {
   const settings = useSettingsStore.getState() as unknown as Record<string, unknown>;
-  const speechKeys =
-    modelType === "whisper"
-      ? ["whisperModel", "meetingWhisperModel", "uploadWhisperModel", "fallbackWhisperModel"]
-      : ["parakeetModel", "meetingParakeetModel", "uploadParakeetModel"];
+  const whisperKeys = [
+    "whisperModel",
+    "meetingWhisperModel",
+    "uploadWhisperModel",
+    "fallbackWhisperModel",
+  ];
+  const parakeetKeys = [
+    "parakeetModel",
+    "meetingParakeetModel",
+    "uploadParakeetModel",
+    "cohereModel",
+    "meetingCohereModel",
+    "uploadCohereModel",
+  ];
+  const staleSpeech = (keys: string[]) =>
+    keys.filter(
+      (key) =>
+        typeof settings[key] === "string" &&
+        settings[key] &&
+        !isInstalled(settings[key] as string)
+    );
   const staleKeys: string[] =
-    modelType === "llm"
-      ? findStaleLocalModelKeys(Object.values(INFERENCE_SCOPES), settings, isInstalled)
-      : speechKeys.filter(
-          (key) =>
-            typeof settings[key] === "string" &&
-            settings[key] &&
-            !isInstalled(settings[key] as string)
-        );
+    modelType === "all"
+      ? [
+          ...findStaleLocalModelKeys(Object.values(INFERENCE_SCOPES), settings, isInstalled),
+          ...staleSpeech(whisperKeys),
+          ...staleSpeech(parakeetKeys),
+        ]
+      : modelType === "llm"
+        ? findStaleLocalModelKeys(Object.values(INFERENCE_SCOPES), settings, isInstalled)
+        : staleSpeech(modelType === "whisper" ? whisperKeys : parakeetKeys);
   for (const key of staleKeys) {
     setStringSetting(key as keyof SettingsState, "");
   }
@@ -4726,20 +4752,19 @@ if (typeof window !== "undefined") {
     }
   });
 
-  const publish = () => {
+  const readConfiguredEndpoints = () => {
     const state = useSettingsStore.getState();
-    const urls = Object.entries(state)
+    return Object.entries(state)
       .filter(
         ([k, v]) =>
           /(?:RemoteUrl|remoteTranscriptionUrl|remote.*Url|CustomBaseUrl)$/i.test(k) &&
           typeof v === "string"
       )
       .map(([, v]) => v as string);
-    void (
-      window.electronAPI as unknown as { configureLocalEndpoints?: (u: string[]) => Promise<void> }
-    )
-      ?.configureLocalEndpoints?.(urls)
-      .catch(() => {});
+  };
+  registerConfiguredEndpointSource(readConfiguredEndpoints);
+  const publish = () => {
+    void publishConfiguredLocalEndpoints(readConfiguredEndpoints());
   };
   publish();
   useSettingsStore.subscribe(publish);

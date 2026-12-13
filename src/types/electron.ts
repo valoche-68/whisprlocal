@@ -3054,6 +3054,7 @@ declare global {
       downloadUpdate: () => Promise<UpdateResult>;
       installUpdate: () => Promise<UpdateResult>;
       initialModelRegistrySnapshot: import("../models/registryData").RegistrySnapshot;
+      consumeMigrationPreferences?: () => void;
       getModelRegistry: () => Promise<import("../models/registryData").RegistrySnapshot>;
       onModelRegistryUpdated: (
         callback: (snapshot: import("../models/registryData").RegistrySnapshot) => void

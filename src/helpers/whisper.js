@@ -102,6 +102,7 @@ function resolveFailedGpuBackends(value) {
 
 function shouldRewarmOnWake({
   isRemote,
+  isRunning = true,
   useCuda,
   useVulkan,
   wantsGpu,
@@ -112,10 +113,11 @@ function shouldRewarmOnWake({
   // Re-warm a running local GPU whisper-server, since sleep evicts its model from
   // VRAM (#766), and a CPU one that should be on the GPU again, since wake is when
   // a GPU that failed this session is likely back (#2265). Skip remote servers,
-  // and skip while a transcription (already warming the server) or another
-  // re-warm is in flight.
+  // stopped/idle-unloaded servers, and skip while a transcription (already warming
+  // the server) or another re-warm is in flight.
   return (
     !isRemote &&
+    !!isRunning &&
     !!(useCuda || useVulkan || wantsGpu) &&
     !!modelName &&
     !transcribing &&
@@ -153,6 +155,18 @@ class WhisperManager extends EventEmitter {
     });
     this.serverManager.on("gpu-fallback", ({ proven, reason } = {}) => {
       if (proven) this._sessionGpuFailures.set("vulkan", reason || null);
+    });
+    // Idle unload or direct serverManager.stop() drops the loaded model so wake
+    // does not resurrect a server that was unloaded to free memory.
+    this.serverManager.on("stopped", () => {
+      this.currentServerModel = null;
+      if (this._wakeGpuRetryTimer !== null) {
+        this.cancelWakeGpuRetry();
+        if (this._sessionGpuFailures.size > 0) {
+          this.forgetSessionGpuFailures();
+          this.emit("gpu-status-changed");
+        }
+      }
     });
   }
 
@@ -526,11 +540,13 @@ class WhisperManager extends EventEmitter {
   async onWakeFromSleep() {
     const sm = this.serverManager;
     const modelName = this.currentServerModel;
+    const isRunning = Boolean(sm.process && sm.ready && !sm.idleStopPromise);
     const gpu = this.resolveGpuStartOptions();
     this.cancelWakeGpuRetry();
     if (
       !shouldRewarmOnWake({
         isRemote: sm.isRemote,
+        isRunning,
         useCuda: sm.useCuda,
         useVulkan: sm.useVulkan,
         // A session-only failure is a GPU that worked earlier this session, so
@@ -542,11 +558,11 @@ class WhisperManager extends EventEmitter {
       })
     ) {
       if (this._sessionGpuFailures.size === 0) return false;
-      if (modelName && !sm.isRemote) {
+      if (isRunning && modelName && !sm.isRemote) {
         // The local server is busy: try the GPU again once it is free
         this._scheduleWakeGpuRetry(modelName);
       } else {
-        // No local server to reload: its next start tries the GPU
+        // No running local server to reload: its next start tries the GPU
         this.forgetSessionGpuFailures();
         this.emit("gpu-status-changed");
       }
@@ -565,8 +581,15 @@ class WhisperManager extends EventEmitter {
     this.cancelWakeGpuRetry();
     this._wakeGpuRetryTimer = setTimeout(() => {
       this._wakeGpuRetryTimer = null;
+      const sm = this.serverManager;
       // Skip when a Retry, a pack change or another start already moved on
       if (!this._sessionGpuOutranksRunning() || this.currentServerModel !== modelName) return;
+      // Do not reload a server that unloaded or exited while waiting
+      if (!sm.process || !sm.ready || sm.idleStopPromise) {
+        this.forgetSessionGpuFailures();
+        this.emit("gpu-status-changed");
+        return;
+      }
       // Never restart under a running dictation or another re-warm: wait again
       if (this._activeTranscriptions > 0 || this._rewarmInFlight) {
         this._scheduleWakeGpuRetry(modelName);
@@ -1113,23 +1136,27 @@ class WhisperManager extends EventEmitter {
     let deletedCount = 0;
 
     try {
-      if (!fs.existsSync(modelsDir)) {
-        return { success: true, deleted_count: 0, freed_bytes: 0, freed_mb: 0 };
-      }
-
       if (this.currentDownloadProcess)
         return { success: false, error: "Cancel the model download before deleting models" };
       if (
         !this.serverManager.isRemote &&
-        this.serverManager.modelPath &&
-        path.dirname(this.serverManager.modelPath) === modelsDir
+        (this.serverManager.activeTranscriptions || this.serverManager.startupPromise)
+      )
+        return {
+          success: false,
+          error: "Wait for the active transcription to finish before deleting models",
+        };
+      if (
+        !this.serverManager.isRemote &&
+        (this.serverManager.process ||
+          this.serverManager.ready ||
+          (this.serverManager.modelPath && path.dirname(this.serverManager.modelPath) === modelsDir))
       ) {
-        if (this.serverManager.activeTranscriptions || this.serverManager.startupPromise)
-          return {
-            success: false,
-            error: "Wait for the active transcription to finish before deleting models",
-          };
         await this.stopServer();
+      }
+
+      if (!fs.existsSync(modelsDir)) {
+        return { success: true, deleted_count: 0, freed_bytes: 0, freed_mb: 0 };
       }
 
       const files = await fsPromises.readdir(modelsDir);

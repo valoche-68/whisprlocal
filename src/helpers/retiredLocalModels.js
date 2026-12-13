@@ -54,4 +54,4 @@ function deleteRetiredLocalModels(dirs, inUse) {
   return { success: failed === 0 };
 }
 
-module.exports = { listRetiredLocalModels, deleteRetiredLocalModels };
+module.exports = { retiredModelFiles, listRetiredLocalModels, deleteRetiredLocalModels };

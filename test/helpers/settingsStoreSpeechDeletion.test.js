@@ -16,6 +16,13 @@ test("deleting a speech model clears every matching scope and preserves other ch
     parakeetModel: "parakeet",
     meetingParakeetModel: "parakeet",
     uploadParakeetModel: "other",
+    cohereModel: "cohere-transcribe-03-2026",
+    meetingCohereModel: "cohere-transcribe-03-2026",
+    uploadCohereModel: "cohere-other",
+    cleanupMode: "local",
+    cleanupModel: "qwen3-4b",
+    chatAgentMode: "self-hosted",
+    chatAgentModel: "remote-llm",
   });
   clearMissingLocalModelSelections((id) => id !== "large", "whisper");
   let state = useSettingsStore.getState();
@@ -28,4 +35,26 @@ test("deleting a speech model clears every matching scope and preserves other ch
   assert.equal(state.parakeetModel, "");
   assert.equal(state.meetingParakeetModel, "");
   assert.equal(state.uploadParakeetModel, "other");
+  assert.equal(state.cohereModel, "cohere-transcribe-03-2026");
+
+  // Cohere models share the sherpa-onnx/parakeet deletion path and must be cleared too.
+  clearMissingLocalModelSelections((id) => id !== "cohere-transcribe-03-2026", "parakeet");
+  state = useSettingsStore.getState();
+  assert.equal(state.cohereModel, "");
+  assert.equal(state.meetingCohereModel, "");
+  assert.equal(state.uploadCohereModel, "cohere-other");
+
+  // Clearing "all" drops every local LLM, Whisper, Parakeet, and Cohere selection
+  // while leaving non-local (self-hosted) LLM selections untouched.
+  clearMissingLocalModelSelections(() => false, "all");
+  state = useSettingsStore.getState();
+  for (const key of [
+    "uploadWhisperModel",
+    "uploadParakeetModel",
+    "uploadCohereModel",
+    "cleanupModel",
+  ]) {
+    assert.equal(state[key], "", key);
+  }
+  assert.equal(state.chatAgentModel, "remote-llm");
 });

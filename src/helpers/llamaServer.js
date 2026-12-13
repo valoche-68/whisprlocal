@@ -111,6 +111,11 @@ function buildResponseError(statusCode, body) {
   return new Error(`llama-server returned status ${statusCode}: ${body}`);
 }
 
+// Shared across all LlamaServerManager instances (including secondary ones such
+// as accessibility-llama) so GPU resets or Vulkan pack changes invalidate every
+// instance's cached binary paths without coupling callers to each instance.
+let binaryCacheGeneration = 0;
+
 class LlamaServerManager {
   constructor({ sidecarName = "llama", idleTimeoutMs = IDLE_TIMEOUT_MS } = {}) {
     this.sidecarName = sidecarName;
@@ -149,17 +154,46 @@ class LlamaServerManager {
     this.healthCheckInterval = null;
     this.healthCheckFailures = 0;
     this.cachedServerBinaryPaths = null;
+    this._cachedBinaryPathsGeneration = -1;
     this.activeBackend = null;
     this.idleTimer = null;
   }
 
-  getServerBinaryPaths() {
-    if (this.cachedServerBinaryPaths) return this.cachedServerBinaryPaths;
+  _resolveVulkanBinaryPath(ext) {
+    const vulkanName = `llama-server-vulkan${ext}`;
+    try {
+      // Installed by LlamaVulkanManager into its own pack directory
+      const vulkanPath = path.join(
+        app.getPath("userData"),
+        "bin",
+        LLAMA_VULKAN_BIN_SUBDIR,
+        vulkanName
+      );
+      if (fs.existsSync(vulkanPath)) return vulkanPath;
+    } catch {}
+    return null;
+  }
 
+  getServerBinaryPaths() {
     const platform = process.platform;
     const arch = process.arch;
     const platformArch = `${platform}-${arch}`;
     const ext = platform === "win32" ? ".exe" : "";
+    const vulkanBin = platform === "darwin" ? null : this._resolveVulkanBinaryPath(ext);
+
+    if (this.cachedServerBinaryPaths) {
+      // Preserve test-injected stubs (generation === -1). For real lookups, keep
+      // the cache only while no GPU reset invalidated it and Vulkan pack presence
+      // on disk still matches what was cached.
+      if (this._cachedBinaryPathsGeneration === -1) return this.cachedServerBinaryPaths;
+      const vulkanMatches =
+        platform === "darwin" || (this.cachedServerBinaryPaths.vulkan || null) === vulkanBin;
+      if (this._cachedBinaryPathsGeneration === binaryCacheGeneration && vulkanMatches) {
+        return this.cachedServerBinaryPaths;
+      }
+      this.cachedServerBinaryPaths = null;
+      this._cachedBinaryPathsGeneration = -1;
+    }
 
     const resolveBinary = (name) => {
       const candidates = [];
@@ -188,19 +222,6 @@ class LlamaServerManager {
         resolveBinary(`llama-server-${platformArch}`) || resolveBinary(`llama-server${ext}`);
       paths = defaultBin ? { default: defaultBin } : {};
     } else {
-      const vulkanName = `llama-server-vulkan${ext}`;
-      let vulkanBin = null;
-      try {
-        // Installed by LlamaVulkanManager into its own pack directory
-        const vulkanPath = path.join(
-          app.getPath("userData"),
-          "bin",
-          LLAMA_VULKAN_BIN_SUBDIR,
-          vulkanName
-        );
-        if (fs.existsSync(vulkanPath)) vulkanBin = vulkanPath;
-      } catch {}
-
       const cpuBin =
         resolveBinary(`llama-server-${platformArch}-cpu${ext}`) ||
         resolveBinary(`llama-server-${platformArch}${ext}`) ||
@@ -215,6 +236,7 @@ class LlamaServerManager {
     // startup), and caching it would require an app restart to recover.
     if (Object.keys(paths).length > 0) {
       this.cachedServerBinaryPaths = paths;
+      this._cachedBinaryPathsGeneration = binaryCacheGeneration;
     }
     return paths;
   }
@@ -1271,6 +1293,12 @@ class LlamaServerManager {
   resetGpuDetection() {
     this.activeBackend = null;
     this.cachedServerBinaryPaths = null;
+    this._cachedBinaryPathsGeneration = -1;
+    binaryCacheGeneration += 1;
+  }
+
+  static invalidateBinaryCaches() {
+    binaryCacheGeneration += 1;
   }
 }
 

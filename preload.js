@@ -69,6 +69,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
     (callback) => (_event, snapshot) => callback(snapshot)
   ),
   readMigrationPreferences: () => ipcRenderer.sendSync("whisprlocal-read-migration"),
+  consumeMigrationPreferences: () => ipcRenderer.send("whisprlocal-consume-migration"),
   getLocalIntegrationInfo: () => ipcRenderer.invoke("get-local-integration-info"),
   configureLocalEndpoints: (urls) => ipcRenderer.invoke("whisprlocal-configure-endpoints", urls),
   setOnboardingWindowMode: (mode) => ipcRenderer.invoke("onboarding-set-window-mode", mode),

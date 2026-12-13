@@ -664,16 +664,23 @@ async function startApp() {
   }
 
 
+  const migrationPreferencesPath = path.join(app.getPath("userData"), "renderer-preferences.json");
   ipcMain.on("whisprlocal-read-migration", (event) => {
+    event.returnValue = {};
+    if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return;
     try {
-      event.returnValue = JSON.parse(
-        require("fs").readFileSync(
-          path.join(app.getPath("userData"), "renderer-preferences.json"),
-          "utf8"
-        )
-      );
+      event.returnValue = JSON.parse(require("fs").readFileSync(migrationPreferencesPath, "utf8"));
+    } catch (error) {
+      if (error.code !== "ENOENT") debugLogger.warn("Profile migration preferences unreadable");
+    }
+  });
+  ipcMain.on("whisprlocal-consume-migration", (event) => {
+    if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return;
+    try {
+      event.sender.session.flushStorageData();
+      require("fs").rmSync(migrationPreferencesPath, { force: true });
     } catch {
-      event.returnValue = {};
+      debugLogger.warn("Could not remove consumed profile migration preferences");
     }
   });
   ipcMain.handle("get-local-integration-info", () => {

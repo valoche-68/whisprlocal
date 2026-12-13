@@ -4,6 +4,10 @@ if (!localStorage.getItem("whisprlocalProfileImported")) {
     if (typeof value === "string") localStorage.setItem(key, value);
   localStorage.setItem("whisprlocalProfileImported", "true");
 }
+// Remove the one-shot migration file once localStorage holds the imported values
+// (and clean up any leftover file on upgraded profiles) so Reset App Data never
+// re-imports stale preferences after localStorage is cleared.
+window.electronAPI?.consumeMigrationPreferences?.();
 // Must be imported before settingsStore. Never import account sessions or cloud secrets.
 // A legacy Custom speech setup stored its explicitly configured server under provider keys.
 for (const [modeKey, legacy, remote] of [
@@ -33,6 +37,73 @@ for (const [modeKey, legacy, remote] of [
     // Leave an invalid legacy value unused.
   }
 }
+// Protect migrated or existing scope preferences from settingsStore's legacy
+// one-shot migrations when migration sentinel flags were absent.
+if (localStorage.getItem("meetingFollowsTranscription") !== "false") {
+  const hasMeetingTranscriptionConfig = [
+    "meetingTranscriptionMode",
+    "meetingUseLocalWhisper",
+    "meetingWhisperModel",
+    "meetingLocalTranscriptionProvider",
+    "meetingParakeetModel",
+    "meetingCohereModel",
+    "meetingRemoteTranscriptionUrl",
+  ].some((key) => localStorage.getItem(key) !== null);
+  if (!hasMeetingTranscriptionConfig) {
+    for (const [src, dst] of [
+      ["whisperModel", "meetingWhisperModel"],
+      ["localTranscriptionProvider", "meetingLocalTranscriptionProvider"],
+      ["parakeetModel", "meetingParakeetModel"],
+      ["cohereModel", "meetingCohereModel"],
+    ]) {
+      const value = localStorage.getItem(src);
+      if (value !== null) localStorage.setItem(dst, value);
+    }
+  }
+  localStorage.setItem("meetingFollowsTranscription", "false");
+}
+if (
+  localStorage.getItem("meetingFollowsReasoning") !== "false" &&
+  [
+    "noteFormattingMode",
+    "noteFormattingProvider",
+    "noteFormattingModel",
+    "noteFormattingRemoteUrl",
+  ].some((key) => localStorage.getItem(key) !== null)
+) {
+  localStorage.setItem("meetingFollowsReasoning", "false");
+}
+if (localStorage.getItem("uploadTranscriptionMigrated") !== "true") {
+  const hasUploadTranscriptionConfig = [
+    "uploadTranscriptionMode",
+    "uploadUseLocalWhisper",
+    "uploadWhisperModel",
+    "uploadLocalTranscriptionProvider",
+    "uploadParakeetModel",
+    "uploadCohereModel",
+    "uploadRemoteTranscriptionUrl",
+    "uploadRemoteTranscriptionModel",
+  ].some((key) => localStorage.getItem(key) !== null);
+  if (!hasUploadTranscriptionConfig) {
+    for (const [src, dst] of [
+      ["whisperModel", "uploadWhisperModel"],
+      ["localTranscriptionProvider", "uploadLocalTranscriptionProvider"],
+      ["parakeetModel", "uploadParakeetModel"],
+      ["cohereModel", "uploadCohereModel"],
+      ["transcriptionMode", "uploadTranscriptionMode"],
+      ["useLocalWhisper", "uploadUseLocalWhisper"],
+    ]) {
+      const value = localStorage.getItem(src);
+      if (value !== null) localStorage.setItem(dst, value);
+    }
+  } else if (
+    localStorage.getItem("uploadTranscriptionMode") === "local" &&
+    localStorage.getItem("uploadSelfHostedMigrated") === null
+  ) {
+    localStorage.setItem("uploadSelfHostedMigrated", "true");
+  }
+  localStorage.setItem("uploadTranscriptionMigrated", "true");
+}
 const modes = [
   "transcriptionMode",
   "meetingTranscriptionMode",
@@ -55,6 +126,8 @@ for (const [key, mode] of [
   ["uploadUseLocalWhisper", "uploadTranscriptionMode"],
 ])
   localStorage.setItem(key, localStorage.getItem(mode) === "local" ? "true" : "false");
+if (localStorage.getItem("_providerSettingsMigrated") !== "1")
+  localStorage.setItem("_providerSettingsMigrated", "1");
 for (const key of [
   "cloudBackupEnabled",
   "insightsSyncEnabled",

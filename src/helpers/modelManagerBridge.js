@@ -553,6 +553,23 @@ class ModelManager {
 
   async deleteAllModels() {
     this.ensureInitialized();
+    if (this.activeDownloads.size > 0 || this.activeRequests.size > 0) {
+      throw new ModelError(
+        "Cancel the model download before deleting models",
+        "DOWNLOAD_IN_PROGRESS"
+      );
+    }
+    if (
+      this.serverManager.startupPromise ||
+      this.serverManager.activeRequest ||
+      this.serverManager.inferenceReservations?.size
+    ) {
+      throw new ModelError(
+        "Wait for the active local model request to finish before deleting models",
+        "SERVER_BUSY"
+      );
+    }
+    await this.stopServer();
     try {
       if (fsPromises.rm) {
         await fsPromises.rm(this.modelsDir, { recursive: true, force: true });

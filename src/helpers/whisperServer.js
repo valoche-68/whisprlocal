@@ -1403,6 +1403,7 @@ class WhisperServerManager extends EventEmitter {
       this.isRemote = false;
       this.hostname = "127.0.0.1";
       this.port = null;
+      if (!this.startupPromise) this.emit("stopped");
       return;
     }
 
@@ -1442,6 +1443,7 @@ class WhisperServerManager extends EventEmitter {
     this.ready = false;
     this.port = null;
     this.modelPath = null;
+    if (!this.startupPromise) this.emit("stopped");
   }
 
   getStatus() {

@@ -25,6 +25,7 @@ test("only retired files go, and never one an offered model still uses", async (
     withInstalledModels,
   } = require("../../src/helpers/installedModels");
   const {
+    retiredModelFiles,
     listRetiredLocalModels,
     deleteRetiredLocalModels,
   } = require("../../src/helpers/retiredLocalModels");
@@ -63,6 +64,15 @@ test("only retired files go, and never one an offered model still uses", async (
   );
   // A retired file still selected keeps running, so it isn't a leftover.
   const inUse = ["parakeet-tdt-110m-en"];
+  assert.deepEqual(
+    retiredModelFiles(dirs, inUse)
+      .map(({ section, id, paths }) => ({ section, id, paths }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+    [
+      { section: "localProviders", id: gguf.id, paths: [retiredGguf] },
+      { section: "whisperModels", id: "tiny", paths: [retiredWhisper] },
+    ].sort((a, b) => a.id.localeCompare(b.id))
+  );
   assert.deepEqual(
     listRetiredLocalModels(dirs, inUse)
       .map(({ id }) => id)

@@ -848,6 +848,23 @@ class ParakeetManager {
     let deletedCount = 0;
 
     try {
+      if (this.currentDownloadProcess) {
+        return {
+          success: false,
+          error: "Cancel the model download before deleting models",
+        };
+      }
+      const server = this.serverManager?.wsServer;
+      if (server?.startupPromise || server?.activeTranscriptions?.size) {
+        return {
+          success: false,
+          error: "Wait for the active transcription to finish before deleting models",
+        };
+      }
+      if (server?.process || server?.ready || server?.modelName || server?.starting) {
+        await this.stopServer();
+      }
+
       if (!fs.existsSync(modelsDir)) {
         return { success: true, deleted_count: 0, freed_bytes: 0, freed_mb: 0 };
       }
@@ -857,9 +874,9 @@ class ParakeetManager {
         if (entry.isDirectory()) {
           const dirPath = path.join(modelsDir, entry.name);
           try {
-            totalFreed += this._getModelWeightsSize(dirPath);
-
+            const freedBytes = this._getModelWeightsSize(dirPath);
             fs.rmSync(dirPath, { recursive: true, force: true });
+            totalFreed += freedBytes;
             deletedCount++;
           } catch {}
         }

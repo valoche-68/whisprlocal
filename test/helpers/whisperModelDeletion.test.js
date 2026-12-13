@@ -44,6 +44,16 @@ test("bulk deletion refuses a busy engine and closes an idle engine before remov
   assert.equal((await manager.deleteAllWhisperModels()).success, false);
   await fs.access(model);
   manager.serverManager.activeTranscriptions = 0;
+  manager.serverManager.startupPromise = Promise.resolve();
+  manager.serverManager.modelPath = null;
+  assert.equal((await manager.deleteAllWhisperModels()).success, false);
+  await fs.access(model);
+  manager.serverManager.startupPromise = null;
+  manager.serverManager.modelPath = model;
+  manager.currentDownloadProcess = { model: "turbo" };
+  assert.equal((await manager.deleteAllWhisperModels()).success, false);
+  await fs.access(model);
+  manager.currentDownloadProcess = null;
   assert.equal((await manager.deleteAllWhisperModels()).deleted_count, 1);
   assert.equal(manager.stopped, true);
 });

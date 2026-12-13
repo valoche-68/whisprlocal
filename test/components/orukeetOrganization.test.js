@@ -90,6 +90,24 @@ test("dictation settings warn only when the selected local model lacks the langu
   );
 });
 
+test("dictation settings warn when Cohere's Auto mode falls back to English", async (t) => {
+  const vite = await renderer(t, {
+    preferredLanguage: "auto",
+    spokenLanguages: JSON.stringify(["fr"]),
+  });
+  const { default: Picker } = await vite.ssrLoadModule("/components/TranscriptionModelPicker.tsx");
+  const markup = await render(
+    vite,
+    React.createElement(Picker, {
+      mode: "local",
+      selectedLocalProvider: "cohere",
+      selectedLocalModel: "cohere-transcribe-03-2026",
+      onLocalModelSelect: noop,
+    })
+  );
+  assert.match(markup, /does not support French/);
+});
+
 test("a saved stock Parakeet choice opens NVIDIA while retaining Oruk as a selectable organization", async (t) => {
   const vite = await renderer(t);
   const { default: Picker } = await vite.ssrLoadModule("/components/TranscriptionModelPicker.tsx");

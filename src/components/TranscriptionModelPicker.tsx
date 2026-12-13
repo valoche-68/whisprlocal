@@ -65,6 +65,7 @@ import {
   getSelectedASROrganization,
   usesParakeetManager,
 } from "../helpers/localASROrganization";
+import { getSherpaSupportedLanguages } from "../helpers/sherpaModelLanguage.js";
 import { getRemoteProviderIcon } from "../utils/providerIcons";
 import { createExternalLinkHandler } from "../utils/externalLinks";
 import { API_ENDPOINTS, normalizeBaseUrl } from "../config/constants";
@@ -622,11 +623,12 @@ export default function TranscriptionModelPicker({
   const selectedSherpaModel = isSherpaLocalProvider(selectedLocalProvider)
     ? getRegistryData().parakeetModels[selectedLocalModel]
     : undefined;
+  const sherpaLanguages = getSherpaSupportedLanguages(selectedSherpaModel, preferredLanguage);
   const supportedLanguages =
     selectedLocalProvider === "whisper" && WHISPER_MODEL_INFO[selectedLocalModel]
       ? WHISPER_LANGUAGES
-      : selectedSherpaModel?.supportedLanguages?.length
-        ? new Set(selectedSherpaModel.supportedLanguages)
+      : sherpaLanguages
+        ? new Set(sherpaLanguages)
         : null;
   const unsupportedLanguages =
     effectiveLocal &&

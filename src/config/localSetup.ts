@@ -59,6 +59,7 @@ export interface LocalSetupPlan {
   graphicsPack: LocalSetupDownload | null;
   /** How the switches start before the user or the space fit touches them. */
   startingSwitches: LocalSetupSwitches;
+  organizationRunsText: boolean;
 }
 export type LocalSetupSwitches = { cleanup: boolean; assistant: boolean };
 
@@ -401,6 +402,11 @@ export function buildLocalSetupPlan(input: {
     }),
     graphicsPack,
     startingSwitches: { cleanup: machine.cleanup.startsOn !== false, assistant: true },
+    organizationRunsText:
+      !localTextAllowed &&
+      (["openwhispr", "providers", "self-hosted", "enterprise"] as const).some((mode) =>
+        isModeAllowedByPolicy(policy, "llm", mode)
+      ),
   };
 }
 

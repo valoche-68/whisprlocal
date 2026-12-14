@@ -2,7 +2,7 @@
 
 **Votre voix, votre ordinateur, vos modèles.** Une édition Linux indépendante dérivée d’[OpenWhispr](https://github.com/OpenWhispr/openwhispr), consacrée aux modèles locaux et aux serveurs auto-hébergés explicitement configurés.
 
-[English](README.md) · [Téléchargements](https://github.com/valoche-68/whisprlocal/releases) · [Contribuer](.github/CONTRIBUTING.md)
+[English](README.md) · [Site web](https://valoche-68.github.io/whisprlocal/fr/) · [Téléchargements](https://github.com/valoche-68/whisprlocal/releases) · [Contribuer](.github/CONTRIBUTING.md)
 
 > Projet indépendant, **sans affiliation avec OpenWhispr, Gizmo Labs ou OpenAI**, sans approbation ni exploitation par ces organisations. Whisper est un modèle initialement publié par OpenAI ; son utilisation ne crée aucune affiliation.
 

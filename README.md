@@ -2,7 +2,7 @@
 
 **Your voice, your machine, your models.** An independent Linux desktop edition of [OpenWhispr](https://github.com/OpenWhispr/openwhispr), focused on local and explicitly configured self-hosted inference.
 
-[Français](README.fr.md) · [Downloads](https://github.com/valoche-68/whisprlocal/releases) · [Contributing](.github/CONTRIBUTING.md) · [Upstream tracking](docs/UPSTREAM.md)
+[Français](README.fr.md) · [Website](https://valoche-68.github.io/whisprlocal/) · [Downloads](https://github.com/valoche-68/whisprlocal/releases) · [Contributing](.github/CONTRIBUTING.md) · [Upstream tracking](docs/UPSTREAM.md)
 
 > WhisprLocal is an independent derivative. It is **not affiliated with, endorsed by, or operated by OpenWhispr, Gizmo Labs, or OpenAI**. Whisper is a model originally released by OpenAI; using it does not imply any affiliation.
 

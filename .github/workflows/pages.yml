@@ -1,0 +1,86 @@
+name: Deploy project website
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - ".github/workflows/pages.yml"
+      - "docs/screenshots/onboarding-fr.png"
+      - "docs/screenshots/onboarding-languages-fr.png"
+      - "src/assets/icon.png"
+  schedule:
+    - cron: "23 6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: whisprlocal-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare the public website
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          install -D site/index.html _site/index.html
+          install -D site/fr/index.html _site/fr/index.html
+          install -D site/style.css _site/style.css
+          install -D docs/screenshots/onboarding-fr.png _site/assets/setup.png
+          install -D docs/screenshots/onboarding-languages-fr.png _site/assets/languages.png
+          install -D src/assets/icon.png _site/assets/icon.png
+          if gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/latest-release.json"; then
+            python3 - "$RUNNER_TEMP/latest-release.json" <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          root = f"https://github.com/{repo}/releases"
+          release = json.loads(Path(sys.argv[1]).read_text())
+          tag = release["tag_name"]
+          if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+              sys.exit(0)
+
+          assets = {asset["name"] for asset in release["assets"]}
+          for page in [Path("_site/index.html"), Path("_site/fr/index.html")]:
+              html = page.read_text(encoding="utf-8")
+              for extension in ("deb", "AppImage", "tar.gz"):
+                  filename = f"WhisprLocal-{tag[1:]}-linux-x64.{extension}"
+                  if filename in assets:
+                      html = html.replace(
+                          f'href="{root}/latest" data-package="{extension}"',
+                          f'href="{root}/download/{tag}/{filename}"',
+                      )
+              page.write_text(html, encoding="utf-8")
+          PY
+          fi
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

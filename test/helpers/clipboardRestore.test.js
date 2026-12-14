@@ -3459,3 +3459,230 @@ test("a portal whose helper closes during validation never receives a late appro
   finishValidation(true);
   await new Promise((resolve) => setImmediate(resolve));
 });
+
+test("_writeClipboardTextAll passes >=128 KiB text to wl-copy via stdin and never waits on forked children", async (t) => {
+  if (process.platform === "win32") return t.skip("needs a POSIX shell");
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+  t.after(() => Object.defineProperty(process, "platform", originalPlatform));
+
+  // 1. Forking wl-copy child must not stall _writeClipboardTextAll.
+  resetClipboard({ text: "" });
+  const forkingManager = loadWithForkingClipboardTool(t, "wl-copy");
+  const { elapsedMs } = await withWaylandEnvironment("KDE", () =>
+    timed(() => forkingManager._writeClipboardTextAll("sentinel"))
+  );
+  assert.ok(elapsedMs < 2500, `_writeClipboardTextAll waited ${elapsedMs} ms on forked wl-copy`);
+
+  // 2. Large text (>= 128 KiB) uses stdin instead of argv (no E2BIG).
+  const wlCopyCalls = [];
+  const Manager = loadClipboardManager({
+    spawnSync: (command, args = [], options = {}) => {
+      if (command === "wl-copy") {
+        wlCopyCalls.push({ args, input: options.input, stdio: options.stdio });
+      }
+      return { status: 0, stdout: Buffer.from("") };
+    },
+  });
+  const manager = new Manager();
+  manager.commandExists = (cmd) => cmd === "wl-copy";
+  const largeText = "z".repeat(128 * 1024);
+
+  await withWaylandEnvironment("KDE", () => {
+    manager._writeClipboardTextAll("small");
+    manager._writeClipboardTextAll(largeText);
+  });
+
+  assert.deepEqual(wlCopyCalls, [
+    { args: ["--", "small"], input: undefined, stdio: "ignore" },
+    { args: ["--type", "text/plain"], input: largeText, stdio: ["pipe", "ignore", "ignore"] },
+  ]);
+});
+
+for (const waylandChange of ["text", "image"]) {
+  test(`pasteLinux skips restoring clipboard when native Wayland app copies ${waylandChange} during restore delay`, async (t) => {
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+    t.after(() => Object.defineProperty(process, "platform", originalPlatform));
+
+    const spawnCalls = [];
+    const TestClipboardManager = loadClipboardManager({
+      spawn: createSuccessfulSpawn(spawnCalls),
+    });
+    const manager = new TestClipboardManager();
+    manager.commandExists = (cmd) => cmd === "wl-paste" || cmd === "wl-copy" || cmd === "wtype";
+    manager.resolveLinuxFastPasteBinary = () => null;
+    manager._detectHyprlandWindowClass = () => "firefox";
+
+    let waylandText = "dictated text";
+    let primaryText = "dictated text";
+    const waylandWrites = [];
+    const primaryWrites = [];
+
+    manager._readWaylandClipboardText = () => waylandText;
+    manager._writeClipboardWayland = (value) => {
+      waylandWrites.push(value);
+      waylandText = value;
+      fakeClipboard.writeText(value);
+      return true;
+    };
+    manager._readPrimarySelection = () => primaryText;
+    manager._writePrimarySelection = (value) => {
+      primaryWrites.push(value);
+      primaryText = value;
+      return true;
+    };
+
+    // Shorten delay for deterministic fast test while still testing real _restoreClipboardAfterDelay.
+    const origRestore = manager._restoreClipboardAfterDelay.bind(manager);
+    manager._restoreClipboardAfterDelay = (original, opts) =>
+      origRestore(original, { ...opts, delayMs: 10 });
+
+    resetClipboard({ text: "dictated text" });
+    await withWaylandEnvironment("Hyprland", async () => {
+      const result = await manager.pasteLinux(
+        { type: "text", data: "previous clipboard" },
+        { originalPrimary: "previous primary", expectedClipboardText: "dictated text" }
+      );
+      // XWayland clipboard stays stale ("dictated text"), while native Wayland clipboard changed.
+      waylandText = waylandChange === "text" ? "copied in native Wayland app" : null;
+      await result.restoreComplete;
+    });
+
+    assert.deepEqual(waylandWrites, [], "native Wayland clipboard must not be overwritten");
+    assert.equal(fakeClipboard.text, "dictated text");
+    assert.deepEqual(
+      primaryWrites,
+      ["previous primary"],
+      "unchanged PRIMARY selection is still restored independently"
+    );
+  });
+}
+
+test("pasteLinux preserves a newly highlighted PRIMARY selection while restoring unchanged clipboard", async (t) => {
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+  t.after(() => Object.defineProperty(process, "platform", originalPlatform));
+
+  const spawnCalls = [];
+  const TestClipboardManager = loadClipboardManager({
+    spawn: createSuccessfulSpawn(spawnCalls),
+  });
+  const manager = new TestClipboardManager();
+  manager.commandExists = (cmd) => cmd === "wl-paste" || cmd === "wl-copy" || cmd === "wtype";
+  manager.resolveLinuxFastPasteBinary = () => null;
+  manager._detectHyprlandWindowClass = () => "firefox";
+
+  let waylandText = "dictated text";
+  let primaryText = "dictated text";
+  const waylandWrites = [];
+  const primaryWrites = [];
+
+  manager._readWaylandClipboardText = () => waylandText;
+  manager._writeClipboardWayland = (value) => {
+    waylandWrites.push(value);
+    waylandText = value;
+    fakeClipboard.writeText(value);
+    return true;
+  };
+  manager._readPrimarySelection = () => primaryText;
+  manager._writePrimarySelection = (value) => {
+    primaryWrites.push(value);
+    primaryText = value;
+    return true;
+  };
+
+  const origRestore = manager._restoreClipboardAfterDelay.bind(manager);
+  manager._restoreClipboardAfterDelay = (original, opts) =>
+    origRestore(original, { ...opts, delayMs: 10 });
+
+  resetClipboard({ text: "dictated text" });
+  await withWaylandEnvironment("Hyprland", async () => {
+    const result = await manager.pasteLinux(
+      { type: "text", data: "previous clipboard" },
+      { originalPrimary: "previous primary", expectedClipboardText: "dictated text" }
+    );
+    primaryText = "user highlighted text during delay";
+    await result.restoreComplete;
+  });
+
+  assert.deepEqual(waylandWrites, ["previous clipboard"]);
+  assert.deepEqual(primaryWrites, [], "changed PRIMARY selection must not be overwritten");
+  assert.equal(primaryText, "user highlighted text during delay");
+});
+
+for (const terminalClass of ["kitty", "ghostty", "alacritty", "foot"]) {
+  test(`Hyprland Wayland classifies native ${terminalClass} as terminal even when xdotool returns stale XWayland window`, async () => {
+    const spawnCalls = [];
+    const TestClipboardManager = loadClipboardManager({
+      spawn: createSuccessfulSpawn(spawnCalls),
+      spawnSync: (command, args) => {
+        if (command === "xdotool" && args[0] === "getactivewindow") {
+          return { status: 0, stdout: Buffer.from("999\n") };
+        }
+        if (command === "xdotool" && args[0] === "getwindowclassname") {
+          // Stale XWayland window (e.g. browser or WhisprLocal)
+          return { status: 0, stdout: Buffer.from("firefox\n") };
+        }
+        if (command === "xdotool" && args[0] === "getwindowpid") {
+          assert.fail("stale XWayland PID must not be queried when native Wayland window differs");
+        }
+        return { status: 1, stdout: Buffer.from("") };
+      },
+    });
+    const manager = new TestClipboardManager();
+    manager.commandExists = (cmd) => cmd === "xdotool" || cmd === "wtype";
+    manager.resolveLinuxFastPasteBinary = () => null;
+    manager._detectHyprlandWindowClass = () => terminalClass;
+
+    await withWaylandEnvironment("Hyprland", () => {
+      process.env.DISPLAY = ":0";
+      return manager.pasteLinux(null);
+    });
+
+    assert.deepEqual(spawnCalls, [
+      {
+        command: "wtype",
+        args: ["-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl"],
+      },
+    ]);
+  });
+}
+
+test("KDE Wayland classifies native Warp and Konsole over stale XWayland xdotool output", async () => {
+  for (const [kdeClass, expectedPortalFlag] of [
+    ["dev.warp.warp", "--terminal"],
+    ["konsole", "--shift-insert"],
+  ]) {
+    const spawnCalls = [];
+    const TestClipboardManager = loadClipboardManager({
+      spawn: createSuccessfulSpawn(spawnCalls),
+      spawnSync: (command, args) => {
+        if (command === "xdotool" && args[0] === "getactivewindow") {
+          return { status: 0, stdout: Buffer.from("555\n") };
+        }
+        if (command === "xdotool" && args[0] === "getwindowclassname") {
+          return { status: 0, stdout: Buffer.from("whisprlocal\n") };
+        }
+        if (command === "xdotool" && args[0] === "getwindowpid") {
+          assert.fail("stale XWayland PID must not contaminate native KDE Wayland classification");
+        }
+        return { status: 1, stdout: Buffer.from("") };
+      },
+    });
+    const manager = new TestClipboardManager();
+    manager.commandExists = (cmd) => cmd === "xdotool";
+    manager.resolveLinuxFastPasteBinary = () => "/tmp/linux-fast-paste";
+    manager._readPortalToken = () => null;
+    manager._detectKdeWindowClass = () => kdeClass;
+
+    await withWaylandEnvironment("KDE", () => {
+      process.env.DISPLAY = ":0";
+      return manager.pasteLinux(null);
+    });
+
+    assert.deepEqual(spawnCalls, [
+      { command: "/tmp/linux-fast-paste", args: ["--portal", expectedPortalFlag] },
+    ]);
+  }
+});

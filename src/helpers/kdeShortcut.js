@@ -138,8 +138,15 @@ class KDEShortcutManager {
     this.componentProxy = null;
     this.callbacks = new Map();
     this.registeredSlots = new Set();
+    this._slotGenerations = new Map();
     // Set by HotkeyManager to debug-log each press and release: (slotName, action).
     this.onHotkeyEvent = null;
+  }
+
+  _bumpSlotGeneration(slotName) {
+    const next = (this._slotGenerations.get(slotName) || 0) + 1;
+    this._slotGenerations.set(slotName, next);
+    return next;
   }
 
   static isKDE() {
@@ -302,6 +309,7 @@ class KDEShortcutManager {
 
     // actionId: [componentUnique, actionUnique, componentFriendly, actionFriendly]
     const actionId = [COMPONENT_NAME, slotName, "OpenWhispr", `OpenWhispr ${slotName}`];
+    const generation = this._bumpSlotGeneration(slotName);
 
     try {
       // Pre-registration conflict check via low-level D-Bus call
@@ -328,13 +336,13 @@ class KDEShortcutManager {
         });
         if (Array.isArray(owners) && owners.length > 0) {
           const otherOwners = owners.filter(
-            (aid) => Array.isArray(aid) && aid[0] !== COMPONENT_NAME
+            (aid) => Array.isArray(aid) && (aid[0] !== COMPONENT_NAME || aid[1] !== slotName)
           );
           if (otherOwners.length > 0) {
-            debugLogger.log("[KDEShortcut] Shortcut conflict — key owned by another component", {
+            debugLogger.log("[KDEShortcut] Shortcut conflict — key owned by another shortcut", {
               slot: slotName,
               hotkey: electronHotkey,
-              owners: otherOwners.map((a) => a[0]),
+              owners: otherOwners.map((a) => `${a[0]}:${a[1] || ""}`),
             });
             return "conflict";
           }
@@ -347,6 +355,10 @@ class KDEShortcutManager {
         );
       }
 
+      if (this._slotGenerations.get(slotName) !== generation) {
+        return false;
+      }
+
       // Clear stale registration, then register with flag 0x02 (SetPresent).
       // Flag 0x02 overwrites any saved binding; flag 0 preserves stale values.
       try {
@@ -357,6 +369,9 @@ class KDEShortcutManager {
           });
         });
       } catch {}
+      if (this._slotGenerations.get(slotName) !== generation) {
+        return false;
+      }
       await new Promise((resolve, reject) => {
         this.kglobalaccel.doRegister(actionId, (err) => {
           if (err) return reject(err);
@@ -387,7 +402,15 @@ class KDEShortcutManager {
             });
           });
         } catch {}
+        if (this._slotGenerations.get(slotName) === generation) {
+          this.callbacks.delete(slotName);
+          this.registeredSlots.delete(slotName);
+        }
         return "conflict";
+      }
+
+      if (this._slotGenerations.get(slotName) !== generation) {
+        return false;
       }
 
       if (callback) this.callbacks.set(slotName, callback);
@@ -407,6 +430,14 @@ class KDEShortcutManager {
             });
           });
         } catch {}
+        if (this._slotGenerations.get(slotName) === generation) {
+          this.callbacks.delete(slotName);
+          this.registeredSlots.delete(slotName);
+        }
+        return false;
+      }
+
+      if (this._slotGenerations.get(slotName) !== generation) {
         return false;
       }
 
@@ -423,9 +454,10 @@ class KDEShortcutManager {
   }
 
   async unregisterKeybinding(slotName = "dictation") {
-    if (!this.kglobalaccel) return;
+    if (!this.kglobalaccel) return true;
 
     const actionId = [COMPONENT_NAME, slotName, "OpenWhispr", `OpenWhispr ${slotName}`];
+    const generation = this._bumpSlotGeneration(slotName);
 
     try {
       await callWithDeadline(
@@ -433,11 +465,15 @@ class KDEShortcutManager {
         this.bus?.connection,
         this.callTimeoutMs
       );
-      this.callbacks.delete(slotName);
-      this.registeredSlots.delete(slotName);
+      if (this._slotGenerations.get(slotName) === generation) {
+        this.callbacks.delete(slotName);
+        this.registeredSlots.delete(slotName);
+      }
       debugLogger.log("[KDEShortcut] Unregistered", { slot: slotName });
+      return true;
     } catch (err) {
       debugLogger.log(`[KDEShortcut] Unregister failed for "${slotName}":`, err.message);
+      return false;
     }
   }
 
@@ -477,6 +513,7 @@ class KDEShortcutManager {
 
     this.callbacks.clear();
     this.registeredSlots.clear();
+    this._slotGenerations.clear();
   }
 }
 

@@ -1,4 +1,5 @@
 import i18n from "../i18n";
+import { IMPORTED_LOCAL_PROVIDER_ID } from "../models/importedLocalModel";
 import { modelRegistry } from "../models/ModelRegistry";
 import {
   isAgentAllowed,
@@ -14,7 +15,11 @@ export function assertReasoningAllowedByPolicy(
   mode: InferenceMode,
   model?: string
 ): void {
-  const local = mode === "local" && (provider === "local" || !!modelRegistry.getProvider(provider));
+  const local =
+    mode === "local" &&
+    (provider === "local" ||
+      provider === IMPORTED_LOCAL_PROVIDER_ID ||
+      !!modelRegistry.getProvider(provider));
   // The SDK uses its local OpenAI-compatible adapter for explicit self-hosted targets.
   const selfHosted = mode === "self-hosted" && (provider === "lan" || provider === "local");
   if (!local && !selfHosted) {

@@ -13,6 +13,7 @@ import {
   isAzureOpenAIEndpoint,
   buildAzureTranscriptionUrl,
   matchesHost,
+  withHttpsScheme,
 } from "../utils/urlUtils.ts";
 import {
   isOrukeetEndpoint,
@@ -422,7 +423,7 @@ export function resolveTranscriptionRoute({
   // instead of breaking that population, and everything else fails closed.
   if (s.transcriptionMode === "self-hosted") {
     if (isSelfHostedTranscription(s)) {
-      const rawUrl = (s.remoteTranscriptionUrl || "").trim();
+      const rawUrl = withHttpsScheme((s.remoteTranscriptionUrl || "").trim());
       const base = normalizeBaseUrl(rawUrl);
       if (!base || !isSecureHttpEndpoint(base)) {
         return error("Self-hosted transcription URL is invalid or unsupported");
@@ -496,7 +497,7 @@ export function resolveTranscriptionRoute({
   }
 
   if (provider === "custom") {
-    const rawUrl = (s.cloudTranscriptionBaseUrl || "").trim();
+    const rawUrl = withHttpsScheme((s.cloudTranscriptionBaseUrl || "").trim());
     const base = normalizeBaseUrl(rawUrl);
     if (
       !rawUrl ||

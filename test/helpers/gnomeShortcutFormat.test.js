@@ -85,6 +85,10 @@ test("lone right-side modifiers have no portal trigger", () => {
 test("failed portal registration restores the working GNOME tap binding", async () => {
   const manager = new GnomeShortcutManager();
   const registrations = [];
+  manager.getExistingKeybindings = () => [
+    "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/openwhispr/",
+  ];
+  manager.getBindingForPath = () => "<Alt>q";
   manager.unregisterKeybinding = async () => true;
   manager.registerKeybinding = async (shortcut) => {
     registrations.push(shortcut);
@@ -93,5 +97,5 @@ test("failed portal registration restores the working GNOME tap binding", async 
   manager.globalShortcutsPortal.registerKeybinding = async () => false;
 
   assert.equal(await manager.registerPushToTalk("Alt+R", () => undefined), false);
-  assert.deepEqual(registrations, ["<Alt>r"]);
+  assert.deepEqual(registrations, ["<Alt>q"]);
 });

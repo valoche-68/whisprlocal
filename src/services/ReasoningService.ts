@@ -34,6 +34,7 @@ import {
   resolveConfiguredOpenAIBase,
   resolveSelfHostedOpenAIBase,
 } from "./ai/openaiBase";
+import { waitForConfiguredLocalEndpoints } from "../utils/localEndpointsSync";
 import {
   applyChatCompletionsParams,
   chosenReasoningEffort,
@@ -798,6 +799,8 @@ class ReasoningService extends BaseReasoningService {
 
     if (isLanChat) {
       const baseUrl = resolveSelfHostedOpenAIBase(route.baseUrl);
+      const endpointSync = waitForConfiguredLocalEndpoints();
+      if (endpointSync) await resolveStreamSetup(endpointSync, assertStreamAllowed);
       endpoint = buildApiUrl(baseUrl, "/chat/completions");
       apiKey = route.apiKey;
     } else if (isLocalProvider) {
@@ -1137,6 +1140,8 @@ class ReasoningService extends BaseReasoningService {
       } else if (isLanChat) {
         apiKey = route.apiKey;
         baseURL = resolveSelfHostedOpenAIBase(route.baseUrl);
+        const endpointSync = waitForConfiguredLocalEndpoints();
+        if (endpointSync) await resolveStreamSetup(endpointSync, assertStreamAllowed);
       } else if (isLocalProvider) {
         const port = await startLocalStreamServer(model, abortController, assertStreamAllowed);
         if (port === null) {

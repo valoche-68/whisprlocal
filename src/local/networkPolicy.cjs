@@ -25,6 +25,26 @@ function isOfficialHost(host) {
   // A trailing DNS dot denotes the same host and must not bypass the ban.
   return /(^|\.)(openwhispr|openwhisper)\.com$/i.test(host.replace(/\.+$/, ""));
 }
+function normalizeEndpointUrl(value) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.includes("://") || trimmed.startsWith("//")) return trimmed;
+  if (/^[a-z][a-z0-9+.-]*:(?!\d+(?:[/?#]|$))/i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+function configuredOrigin(value) {
+  const normalized = normalizeEndpointUrl(value);
+  if (!normalized) return "";
+  try {
+    const u = new URL(normalized);
+    if (!isOfficialHost(u.hostname) && ["http:", "https:"].includes(u.protocol)) {
+      return u.origin;
+    }
+  } catch {
+    /* Unset endpoint */
+  }
+  return "";
+}
 function isAllowed(value) {
   let url;
   try {
@@ -52,14 +72,10 @@ function isAllowed(value) {
 function setConfigured(urls) {
   configured.clear();
   for (const value of urls) {
-    try {
-      const u = new URL(value);
-      if (!isOfficialHost(u.hostname) && ["http:", "https:"].includes(u.protocol)) {
-        configured.add(u.origin);
-        configured.add(u.origin.replace(/^http/, "ws"));
-      }
-    } catch {
-      /* Unset endpoint */
+    const origin = configuredOrigin(value);
+    if (origin) {
+      configured.add(origin);
+      configured.add(origin.replace(/^http/, "ws"));
     }
   }
 }
@@ -150,21 +166,18 @@ function install({ app, session }) {
       setConfigured(urls);
       fs.writeFileSync(
         file,
-        JSON.stringify(
-          urls
-            .map((u) => {
-              try {
-                return new URL(u).origin;
-              } catch {
-                return "";
-              }
-            })
-            .filter(Boolean)
-        ),
+        JSON.stringify(Array.from(new Set(urls.map(configuredOrigin).filter(Boolean)))),
         { mode: 0o600 }
       );
       return true;
     });
   });
 }
-module.exports = { isOfficialHost, isAllowed, setConfigured, assertAllowed, install };
+module.exports = {
+  isOfficialHost,
+  isAllowed,
+  normalizeEndpointUrl,
+  setConfigured,
+  assertAllowed,
+  install,
+};

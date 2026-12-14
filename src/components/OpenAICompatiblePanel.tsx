@@ -13,6 +13,7 @@ import ModelCardList from "./ui/ModelCardList";
 import SearchableModelList, { MODEL_SEARCH_THRESHOLD } from "./ui/SearchableModelList";
 import { buildApiUrl, getModelListBaseCandidates, normalizeBaseUrl } from "../config/constants";
 import { isSecureHttpEndpoint } from "../utils/urlUtils";
+import { waitForConfiguredLocalEndpoints } from "../utils/localEndpointsSync";
 import { GetApiKeyLink } from "./ui/GetApiKeyLink";
 import { ConnectionCheckAnnouncer } from "./ui/ConnectionCheckAnnouncer";
 import { ProviderCheckField } from "./ui/ProviderCheckField";
@@ -206,6 +207,14 @@ export default function OpenAICompatiblePanel({
             setModelsLoading(false);
           }
           return;
+        }
+
+        // Wait for the main-process network allowlist to record the applied endpoint
+        // before sending the renderer-side `/models` discovery request.
+        const endpointSync = waitForConfiguredLocalEndpoints();
+        if (endpointSync) {
+          await endpointSync;
+          if (!isMountedRef.current || latestBaseRef.current !== normalized) return;
         }
 
         const headers: Record<string, string> = {};

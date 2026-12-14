@@ -111,6 +111,59 @@ test("direct operations enforce provider allowlists and the minimum app version"
   );
 });
 
+test("self-hosted Orukeet realtime operations follow self-hosted transcription policy", () => {
+  const options = {
+    provider: "orukeet",
+    mode: "byok",
+    transcriptionMode: "self-hosted",
+    baseUrl: "https://orukeet.example.org",
+  };
+  const selfHostedPolicy = defaultDevicePolicy();
+  selfHostedPolicy.transcription.allowedModes = ["local", "self-hosted"];
+  selfHostedPolicy.transcription.allowedByokProviders = [];
+  for (const channel of ["dictation-realtime-warmup", "dictation-realtime-start"]) {
+    assert.equal(
+      productOperationAllowed(
+        { success: true, managed: true, policy: selfHostedPolicy },
+        "1.11.1",
+        channel,
+        [options]
+      ),
+      true,
+      `${channel} allowed when self-hosted mode is allowed`
+    );
+  }
+
+  const localOnlyPolicy = defaultDevicePolicy();
+  localOnlyPolicy.transcription.allowedModes = ["local"];
+  for (const channel of ["dictation-realtime-warmup", "dictation-realtime-start"]) {
+    assert.equal(
+      productOperationAllowed(
+        { success: true, managed: true, policy: localOnlyPolicy },
+        "1.11.1",
+        channel,
+        [options]
+      ),
+      false,
+      `${channel} blocked when self-hosted mode is disallowed`
+    );
+  }
+
+  const providersOnlyPolicy = defaultDevicePolicy();
+  providersOnlyPolicy.transcription.allowedModes = ["providers"];
+  providersOnlyPolicy.transcription.allowedByokProviders = ["custom"];
+  assert.equal(
+    productOperationAllowed(
+      { success: true, managed: true, policy: providersOnlyPolicy },
+      "1.11.1",
+      "dictation-realtime-start",
+      [options]
+    ),
+    false,
+    "self-hosted Orukeet must not borrow BYOK providers permission when self-hosted is blocked"
+  );
+});
+
 test("agent-only revocation gates IPC agent work without disabling ordinary cleanup", () => {
   const policy = defaultDevicePolicy();
   policy.features.agentEnabled = false;

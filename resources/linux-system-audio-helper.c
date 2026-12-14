@@ -32,12 +32,15 @@
 
 typedef struct {
     GMainLoop *loop;
-    int exit_code;
+    gint exit_code; /* atomic; PipeWire or main thread sets once, main thread reads */
 #ifdef HAVE_PIPEWIRE
+    gint stop_requested; /* atomic; ensures main loop quit is queued once */
     struct pw_thread_loop *pw_loop;
     struct pw_stream *pw_stream;
     int audio_pipe_fds[2];
     guint audio_source_id;
+    guint sigterm_source_id;
+    guint sigint_source_id;
     gint audio_dropped_bytes; /* atomic; RT thread increments, main loop reads */
     gboolean drop_warning_emitted;
     gboolean stream_format_ok;
@@ -177,11 +180,24 @@ static void print_probe_json(gboolean ok, gboolean native_capture, const char *e
 }
 
 #ifdef HAVE_PIPEWIRE
-static void finish_start(Helper *app, int exit_code)
+static gboolean quit_main_loop_idle(gpointer user_data)
 {
-    app->exit_code = exit_code;
+    Helper *app = user_data;
     if (app->loop) {
         g_main_loop_quit(app->loop);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void finish_start(Helper *app, int exit_code)
+{
+    /* Queue quit via the main loop's GMainContext rather than calling
+     * g_main_loop_quit() directly: an immediate PipeWire error before
+     * g_main_loop_run() starts would otherwise be overwritten when run()
+     * sets loop->is_running = TRUE, hanging the helper indefinitely. */
+    if (g_atomic_int_compare_and_exchange(&app->stop_requested, 0, 1)) {
+        g_atomic_int_set(&app->exit_code, exit_code);
+        g_idle_add_full(G_PRIORITY_HIGH, quit_main_loop_idle, app, NULL);
     }
 }
 
@@ -372,6 +388,12 @@ static void on_default_registry_global(void *data, uint32_t id, uint32_t permiss
     if (resolver->metadata) {
         pw_metadata_add_listener(resolver->metadata, &resolver->metadata_listener,
                                  &default_metadata_events, resolver);
+        /* Issue a second sync after binding the default metadata so core.done
+         * waits for the server to flush initial metadata properties. */
+        int next_seq = pw_core_sync(resolver->core, PW_ID_CORE, resolver->sync_seq);
+        if (next_seq >= 0) {
+            resolver->sync_seq = next_seq;
+        }
     }
 }
 
@@ -391,9 +413,23 @@ static void on_default_core_done(void *data, uint32_t id, int seq)
     }
 }
 
+static void on_default_core_error(void *data, uint32_t id, int seq, int res, const char *message)
+{
+    (void)seq;
+    (void)res;
+    (void)message;
+    DefaultSinkResolver *resolver = data;
+
+    if (id == PW_ID_CORE) {
+        resolver->done = TRUE;
+        pw_thread_loop_signal(resolver->loop, FALSE);
+    }
+}
+
 static const struct pw_core_events default_core_events = {
     PW_VERSION_CORE_EVENTS,
     .done = on_default_core_done,
+    .error = on_default_core_error,
 };
 
 static gchar *resolve_default_audio_sink_name(void)
@@ -425,26 +461,28 @@ static gchar *resolve_default_audio_sink_name(void)
     pw_registry_add_listener(resolver.registry, &resolver.registry_listener,
                              &default_registry_events, &resolver);
 
+    resolver.sync_seq = pw_core_sync(resolver.core, PW_ID_CORE, 0);
+    if (resolver.sync_seq < 0) {
+        goto out;
+    }
+
     if (pw_thread_loop_start(resolver.loop) < 0) {
         goto out;
     }
     resolver.loop_started = TRUE;
 
     pw_thread_loop_lock(resolver.loop);
-    resolver.sync_seq = pw_core_sync(resolver.core, PW_ID_CORE, 0);
-    if (resolver.sync_seq >= 0 &&
-        pw_thread_loop_get_time(resolver.loop, &timeout, DEFAULT_SINK_RESOLVE_TIMEOUT_NS) == 0) {
+    if (pw_thread_loop_get_time(resolver.loop, &timeout, DEFAULT_SINK_RESOLVE_TIMEOUT_NS) == 0) {
         while (!resolver.done && !resolver.sink_name) {
             if (pw_thread_loop_timed_wait_full(resolver.loop, &timeout) != 0) {
                 break;
             }
         }
     }
-    pw_thread_loop_unlock(resolver.loop);
-
     if (resolver.sink_name) {
         sink_name = g_strdup(resolver.sink_name);
     }
+    pw_thread_loop_unlock(resolver.loop);
 
 out:
     if (resolver.loop && resolver.loop_started) {
@@ -718,7 +756,7 @@ static gboolean on_unix_signal(gpointer user_data)
 {
     Helper *app = user_data;
     finish_start(app, 0);
-    return G_SOURCE_REMOVE;
+    return G_SOURCE_CONTINUE;
 }
 
 static gboolean run_pipewire_capture(Helper *app)
@@ -806,6 +844,9 @@ static gboolean run_pipewire_capture(Helper *app)
         return FALSE;
     }
 
+    app->sigterm_source_id = g_unix_signal_add(SIGTERM, on_unix_signal, app);
+    app->sigint_source_id = g_unix_signal_add(SIGINT, on_unix_signal, app);
+
     if (pw_thread_loop_start(app->pw_loop) < 0) {
         emit_event("error", "pipewire_error", "Failed to start PipeWire loop");
         pw_stream_destroy(app->pw_stream);
@@ -816,14 +857,19 @@ static gboolean run_pipewire_capture(Helper *app)
         return FALSE;
     }
 
-    g_unix_signal_add(SIGTERM, on_unix_signal, app);
-    g_unix_signal_add(SIGINT, on_unix_signal, app);
-
     return TRUE;
 }
 
 static void cleanup_pipewire(Helper *app)
 {
+    if (app->sigterm_source_id) {
+        g_source_remove(app->sigterm_source_id);
+        app->sigterm_source_id = 0;
+    }
+    if (app->sigint_source_id) {
+        g_source_remove(app->sigint_source_id);
+        app->sigint_source_id = 0;
+    }
     if (app->pw_stream) {
         pw_thread_loop_lock(app->pw_loop);
         pw_stream_destroy(app->pw_stream);
@@ -868,7 +914,7 @@ static gboolean run_start(void)
 
     cleanup_pipewire(&app);
     g_main_loop_unref(app.loop);
-    return app.exit_code == 0;
+    return g_atomic_int_get(&app.exit_code) == 0;
 #else
     emit_event("error", "capture_unimplemented",
                "Native PipeWire PCM capture is not compiled into this helper");

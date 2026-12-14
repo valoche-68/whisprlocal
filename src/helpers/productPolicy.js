@@ -32,6 +32,13 @@ function realtimeSelection(options = {}, provider = options.provider ?? "openai-
   if (provider === "local") return { mode: "local", provider };
   if (provider === "enterprise-realtime")
     return { mode: "enterprise", provider: options.managedContext?.provider };
+  if (
+    provider === "orukeet" &&
+    options.mode === "byok" &&
+    options.transcriptionMode === "self-hosted"
+  ) {
+    return { mode: "self-hosted", provider: "custom" };
+  }
   // These use the saved key whatever the mode says (SAVED_KEY_PROVIDERS).
   const byok =
     options.mode === "byok" ||

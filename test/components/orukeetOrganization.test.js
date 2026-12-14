@@ -13,7 +13,7 @@ const {
 const noop = () => {};
 async function renderer(t, initialStorage = {}) {
   installBrowserGlobals(t, {
-    initialStorage,
+    initialStorage: { uiLanguage: "en", ...initialStorage },
     window: { location: { search: "" }, electronAPI: { getPlatform: () => "darwin" } },
   });
   return createRendererServer(t, {

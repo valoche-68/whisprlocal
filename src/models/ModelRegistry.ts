@@ -10,7 +10,7 @@ import {
   isNoteRecordingOnlyTranscriptionModel,
   isUploadOnlyTranscriptionModel,
 } from "./appTranscriptionProviders.js";
-import { IMPORTED_LOCAL_PROVIDER_ID } from "./importedLocalModel";
+import { IMPORTED_LOCAL_PROVIDER_ID, isImportedLocalModelId } from "./importedLocalModel";
 import { pickDefaultModelId } from "./providerDefaultModel";
 import { filterMeetingStreamingProviders } from "../helpers/meetingTranscriptionRouting";
 import type { InferenceMode } from "../types/electron";
@@ -410,6 +410,10 @@ export function getModelProvider(modelId: string): string {
     return storedProvider;
   }
 
+  if (isImportedLocalModelId(modelId)) {
+    return "local";
+  }
+
   const model = getAllReasoningModels().find((m) => m.value === modelId);
 
   if (!model) {
@@ -455,7 +459,12 @@ export function resolveInferenceProvider(
   modelId: string
 ): string {
   const provider = configuredProvider?.trim();
-  if (provider && modelRegistry.getProvider(provider)) return "local";
+  if (
+    provider &&
+    (provider === IMPORTED_LOCAL_PROVIDER_ID || modelRegistry.getProvider(provider))
+  ) {
+    return "local";
+  }
   return provider || getModelProvider(modelId);
 }
 

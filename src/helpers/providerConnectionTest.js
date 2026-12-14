@@ -194,7 +194,13 @@ function resolveProviderRequest(config) {
     }
     let parsed;
     try {
-      parsed = new URL(raw.includes("://") ? raw : `https://${raw}`);
+      const normalized =
+        raw.includes("://") ||
+        raw.startsWith("//") ||
+        /^[a-z][a-z0-9+.-]*:(?!\d+(?:[/?#]|$))/i.test(raw)
+          ? raw
+          : `https://${raw}`;
+      parsed = new URL(normalized);
     } catch {
       throw new ConnectionTestError("invalidUrl", "The endpoint must be a valid URL.");
     }

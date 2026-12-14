@@ -3,6 +3,7 @@ import { buildApiUrl } from "../../../config/constants";
 import { getSettings } from "../../../stores/settingsStore";
 import logger from "../../../utils/logger";
 import { resolveSelfHostedOpenAIBase } from "../openaiBase";
+import { waitForConfiguredLocalEndpoints } from "../../../utils/localEndpointsSync";
 
 export const lanProvider: InferenceProvider = {
   id: "lan",
@@ -15,6 +16,8 @@ export const lanProvider: InferenceProvider = {
     try {
       const baseUrl = resolveSelfHostedOpenAIBase(lanUrl);
       const endpoint = buildApiUrl(baseUrl, "/chat/completions");
+      const endpointSync = waitForConfiguredLocalEndpoints();
+      if (endpointSync) await endpointSync;
       // Ask for the cleanup key at call time: the store copy in the dictation
       // panel is only hydrated at startup, so a key saved in the control panel
       // later would not be sent.

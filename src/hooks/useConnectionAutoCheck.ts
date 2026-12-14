@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useDelayedFlag } from "./useDelayedFlag";
+import { waitForConfiguredLocalEndpoints } from "../utils/localEndpointsSync";
 
 type TestProviderConnection = NonNullable<Window["electronAPI"]["testProviderConnection"]>;
 export type ProviderConnectionConfig = Parameters<TestProviderConnection>[0];
@@ -69,6 +70,11 @@ export function useConnectionAutoCheck({
   const send = useCallback(async (sentRevision: number) => {
     setOutcome(null);
     setInFlight(sentRevision);
+    const endpointSync = waitForConfiguredLocalEndpoints();
+    if (endpointSync) {
+      await endpointSync;
+      if (sentRevision !== latest.current.revision) return;
+    }
     let result: ProviderConnectionResult;
     try {
       result = (await window.electronAPI?.testProviderConnection?.(latest.current.config)) ?? {

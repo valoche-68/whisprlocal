@@ -11,7 +11,7 @@ const { rememberInstalledModel } = require("./installedModels");
 const { createAccessibilityModels } = require("../local/accessibilityModels.cjs");
 const { detectWhisperSlotFromFile } = require("./whisperGgmlHeader");
 const huggingFaceWhisperHub = require("./huggingFaceWhisperHub");
-const { OrukeetStreaming, MANAGED_STREAM_OPTIONS } = require("./orukeetStreaming");
+const { OrukeetStreaming, MANAGED_STREAM_OPTIONS, streamingUrl } = require("./orukeetStreaming");
 const { connectManagedOrukeet } = require("./orukeetCloudSession");
 const {
   ipcMain,
@@ -54,7 +54,7 @@ const {
   createEnterpriseIdentityManager,
   CONFIG_REFRESH_MS,
 } = require("./enterpriseIdentityManager");
-const { assertAllowed } = require("../local/networkPolicy.cjs");
+const { assertAllowed, normalizeEndpointUrl } = require("../local/networkPolicy.cjs");
 const {
   policyRefusalKey,
   productOperationAllowed,
@@ -493,6 +493,15 @@ function isSelfHostedProductOperation(channel, [options] = []) {
   if (channel === "transcribe-audio-file-byok") return options?.transcriptionMode === "self-hosted";
   if (channel === "test-provider-connection")
     return options?.provider === "custom" && typeof options?.baseUrl === "string";
+  if (channel === "dictation-realtime-warmup" || channel === "dictation-realtime-start") {
+    return (
+      options?.provider === "orukeet" &&
+      options?.mode === "byok" &&
+      options?.transcriptionMode === "self-hosted" &&
+      typeof options?.baseUrl === "string" &&
+      options.baseUrl.trim().length > 0
+    );
+  }
   return false;
 }
 
@@ -10880,14 +10889,33 @@ class IPCHandlers {
     // a saved key, no key was saved since. OpenAI pins the language when the
     // session is configured (BYOK session.update, or the cloud token request), so
     // it is part of that route; the other providers never send it at connect.
+    const assertSelfHostedOrukeetAllowed = (options) => {
+      if (options?.provider !== "orukeet" || options?.mode !== "byok") return undefined;
+      const baseUrl = normalizeEndpointUrl(options.baseUrl);
+      try {
+        assertAllowed(streamingUrl(baseUrl), { configuredOnly: true });
+      } catch (error) {
+        if (this._dictationStreaming instanceof OrukeetStreaming) {
+          retireStreaming(this._dictationStreaming);
+          this._dictationStreaming = null;
+        }
+        throw error;
+      }
+      return baseUrl;
+    };
+
     const dictationConnectionKey = (options) => {
       const provider = options.provider || "openai-realtime";
       const readsSavedKey = options.mode === "byok" || provider === "tinfoil-realtime";
+      const baseUrl =
+        provider === "orukeet" && options.mode === "byok" && typeof options.baseUrl === "string"
+          ? normalizeEndpointUrl(options.baseUrl)
+          : options.baseUrl;
       return JSON.stringify([
         provider,
         options.mode,
         options.model,
-        options.baseUrl,
+        baseUrl,
         provider === "orukeet" ? options.transcriptionMode : null,
         options.pipelineOptions,
         readsSavedKey ? credentialGeneration : null,
@@ -10930,6 +10958,8 @@ class IPCHandlers {
         // default lives here, at the boundary, so the token allowlist stays
         // fail-closed for genuinely unknown providers (#1624).
         const provider = options.provider ?? "openai-realtime";
+        const orukeetBaseUrl =
+          provider === "orukeet" && !isCloud ? assertSelfHostedOrukeetAllowed(options) : undefined;
         const streaming =
           provider === "orukeet"
             ? new OrukeetStreaming(isCloud ? MANAGED_STREAM_OPTIONS : {})
@@ -10963,7 +10993,7 @@ class IPCHandlers {
                   options.transcriptionMode === "self-hosted"
                     ? selfHostedRequest("dictation").headers
                     : {},
-                baseUrl: options.baseUrl,
+                baseUrl: orukeetBaseUrl,
               });
             }
             return;
@@ -11758,6 +11788,7 @@ class IPCHandlers {
 
     const warmupDictationStreaming = async (event, options) => {
       await this._dictationConnectPromise?.catch(() => {});
+      assertSelfHostedOrukeetAllowed(options);
       if (dictationRecordingActive) {
         ownProductStream(this._dictationStreaming);
         return { success: true, alreadyWarm: true };
@@ -11790,6 +11821,7 @@ class IPCHandlers {
       }
       try {
         clearDictationIdleTimer();
+        assertSelfHostedOrukeetAllowed(options);
         this._dictationPreviewEnabled = !!options.preview;
         // A warmup still connecting may be the connection this start wants. Managed audio
         // waits in the renderer; other routes need the connection before this tick ends.

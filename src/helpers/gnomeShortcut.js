@@ -24,6 +24,10 @@ const SLOT_CONFIG = {
     path: "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/openwhispr-translation/",
     name: "OpenWhispr Translation",
   },
+  readAloud: {
+    path: "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/openwhispr-read-aloud/",
+    name: "WhisprLocal Read Aloud",
+  },
 };
 
 const KEYBINDING_SCHEMA = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding";
@@ -210,6 +214,10 @@ class GnomeShortcutManager {
     debugLogger.log("[GnomeShortcut] Voice agent callback registered");
   }
 
+  setReadAloudCallback(callback) {
+    this.readAloudCallback = callback;
+  }
+
   setTranslationCallback(callback) {
     this.translationCallback = callback;
     debugLogger.log("[GnomeShortcut] Translation callback registered");
@@ -280,6 +288,10 @@ class GnomeShortcutManager {
               this.voiceAgentCallback();
             }
           },
+          ToggleReadAloud: () => {
+            this.onHotkeyEvent?.("readAloud", "press");
+            this.readAloudCallback?.();
+          },
           ToggleTranslation: () => {
             this.onHotkeyEvent?.("translation", "press");
             if (this.translationCallback) {
@@ -295,6 +307,7 @@ class GnomeShortcutManager {
             ToggleMeeting: ["", ""],
             ToggleVoiceAgent: ["", ""],
             ToggleTranslation: ["", ""],
+            ToggleReadAloud: ["", ""],
           },
         }
       );
@@ -333,7 +346,10 @@ class GnomeShortcutManager {
       return reason;
     }
 
-    await this.unregisterKeybinding("dictation");
+    const keybindingPath = getSlotConfig("dictation").path;
+    const hadTapBinding = this.getExistingKeybindings().includes(keybindingPath);
+    const previousTap = hadTapBinding ? this.getBindingForPath(keybindingPath) : null;
+    if (hadTapBinding) await this.unregisterKeybinding("dictation");
     const registered = await this.globalShortcutsPortal.registerKeybinding(
       keysym ? preferredTrigger.replace(EXTENDED_FUNCTION_KEY, keysym) : preferredTrigger,
       (hotkeyArg, phase) => {
@@ -341,8 +357,8 @@ class GnomeShortcutManager {
         return callback(hotkeyArg, phase);
       }
     );
-    if (!registered) {
-      await this.registerKeybinding(tapShortcut, "dictation", resolved);
+    if (!registered && previousTap) {
+      await this.registerKeybinding(previousTap, "dictation");
     }
     return registered;
   }
@@ -388,6 +404,7 @@ class GnomeShortcutManager {
       meeting: "ToggleMeeting",
       voiceAgent: "ToggleVoiceAgent",
       translation: "ToggleTranslation",
+      readAloud: "ToggleReadAloud",
     };
     const dbusMethod = SLOT_DBUS_METHOD[slotName] || "Toggle";
     const command = `dbus-send --session --type=method_call --dest=${DBUS_SERVICE_NAME} ${DBUS_OBJECT_PATH} ${DBUS_INTERFACE}.${dbusMethod}`;
@@ -550,18 +567,22 @@ class GnomeShortcutManager {
 
     for (const path of existingPaths) {
       if (path === ownPath) continue;
-      try {
-        const binding = execFileSync(
-          "gsettings",
-          ["get", `${KEYBINDING_SCHEMA}:${path}`, "binding"],
-          { encoding: "utf-8" }
-        )
-          .trim()
-          .replace(/^'|'$/g, "");
-        if (normalizeAccelerator(binding) === normalizedShortcut) return path;
-      } catch {}
+      const binding = this.getBindingForPath(path);
+      if (binding && normalizeAccelerator(binding) === normalizedShortcut) return path;
     }
     return null;
+  }
+
+  getBindingForPath(path) {
+    try {
+      return execFileSync("gsettings", ["get", `${KEYBINDING_SCHEMA}:${path}`, "binding"], {
+        encoding: "utf-8",
+      })
+        .trim()
+        .replace(/^'|'$/g, "");
+    } catch {
+      return null;
+    }
   }
 
   getExistingKeybindings() {

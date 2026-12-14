@@ -49,6 +49,34 @@ const translators = {
   "ministral-3-3b-instruct-2512-q4_k_m": "Ministral 3 3B Q4",
 };
 
+const MODIFIER_ONLY_TOKENS = new Set([
+  "control",
+  "ctrl",
+  "alt",
+  "option",
+  "shift",
+  "super",
+  "meta",
+  "win",
+  "command",
+  "cmd",
+  "commandorcontrol",
+  "cmdorctrl",
+]);
+const RIGHT_SIDE_MODIFIER_PATTERN =
+  /^Right(Control|Ctrl|Alt|Option|Shift|Command|Cmd|Super|Meta|Win)$/i;
+
+function isRegularKeyShortcut(shortcut) {
+  if (typeof shortcut !== "string") return false;
+  const parts = shortcut
+    .split("+")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return false;
+  if (parts.length === 1 && RIGHT_SIDE_MODIFIER_PATTERN.test(parts[0])) return false;
+  return !parts.every((part) => MODIFIER_ONLY_TOKENS.has(part.toLowerCase()));
+}
+
 function preferences(value) {
   const result = { ...defaultSettings };
   if (!value || typeof value !== "object") return result;
@@ -451,7 +479,9 @@ async function installAccessibility({
         publish({ captions: "active" });
       }
     } catch (error) {
+      const aborted = controller.signal.aborted || capture !== controller;
       await fail(error);
+      if (!aborted) throw error;
     }
   }
 
@@ -527,7 +557,9 @@ async function installAccessibility({
   }
 
   async function releaseShortcut() {
-    if (shortcutBackend === "kde") {
+    if (shortcutBackend === "slot" && typeof hotkeys?.unregisterSlot === "function") {
+      await hotkeys.unregisterSlot(shortcutSlot);
+    } else if (shortcutBackend === "kde") {
       await hotkeys.kdeManager?.unregisterKeybinding(shortcutSlot);
     } else if (registeredShortcut) {
       globalShortcut.unregister(registeredShortcut);
@@ -537,14 +569,38 @@ async function installAccessibility({
   }
 
   async function registerShortcut() {
-    await releaseShortcut();
-    if (!settings.speechEnabled) return;
+    if (!settings.speechEnabled) {
+      await releaseShortcut();
+      return false;
+    }
+    if (!isRegularKeyShortcut(settings.shortcut)) {
+      return false;
+    }
     const callback = () => {
       if (hotkeys.isInListeningMode?.()) return;
       void readSelection().catch((error) =>
         publish({ speech: "error", speechError: error.message })
       );
     };
+    if (typeof hotkeys?.registerSlot === "function") {
+      try {
+        const result = await hotkeys.registerSlot(shortcutSlot, settings.shortcut, callback, {
+          atomic: true,
+        });
+        if (result?.success) {
+          shortcutBackend = "slot";
+          registeredShortcut = result.hotkey || settings.shortcut;
+          return true;
+        }
+      } catch {
+        // Electron and the compositor can reject invalid or reserved accelerators.
+      }
+      const kept = hotkeys.getSlotHotkey?.(shortcutSlot) || "";
+      registeredShortcut = kept;
+      shortcutBackend = kept ? "slot" : null;
+      return false;
+    }
+    await releaseShortcut();
     try {
       if (hotkeys.useKDE && hotkeys.kdeManager) {
         if (
@@ -554,24 +610,28 @@ async function installAccessibility({
             callback
           )) !== true
         ) {
-          return;
+          return false;
         }
         shortcutBackend = "kde";
       } else if (globalShortcut.register(settings.shortcut, callback)) {
         shortcutBackend = "electron";
       }
-      if (shortcutBackend) registeredShortcut = settings.shortcut;
+      if (shortcutBackend) {
+        registeredShortcut = settings.shortcut;
+        return true;
+      }
     } catch {
       // Electron and the compositor can reject invalid or reserved accelerators.
     }
+    return false;
   }
 
-  async function waitForKdeShortcuts() {
-    if (!hotkeys.useKDE) return;
+  async function waitForShortcutsReady() {
+    if (!hotkeys?.registrationReady) return;
     try {
       await hotkeys.registrationReady;
     } catch (error) {
-      debugLogger.warn("KDE shortcut initialization failed", { error: error.message }, "hotkey");
+      debugLogger.warn("Shortcut initialization failed", { error: error.message }, "hotkey");
     }
   }
 
@@ -582,13 +642,15 @@ async function installAccessibility({
       const next = preferences({ ...settings, ...patch });
       const shortcutChanged = next.shortcut !== previous.shortcut;
       if (next.speechEnabled && (shortcutChanged || !registeredShortcut)) {
-        await waitForKdeShortcuts();
+        await waitForShortcutsReady();
         settings = next;
-        await registerShortcut();
+        const registered = await registerShortcut();
         // A conflict must not disable manual reading or block unrelated settings.
-        if (shortcutChanged && !registeredShortcut) {
+        if (shortcutChanged && !registered) {
           settings = previous;
-          await registerShortcut();
+          if (previous.speechEnabled && registeredShortcut !== previous.shortcut) {
+            await registerShortcut();
+          }
           publish({});
           throw new Error("This shortcut could not be registered. Pick another one.");
         }
@@ -862,7 +924,7 @@ async function installAccessibility({
   });
   const restoreShortcut = () => {
     const pending = saving.then(async () => {
-      await waitForKdeShortcuts();
+      await waitForShortcutsReady();
       if (settings.speechEnabled && !registeredShortcut) await registerShortcut();
       publish({});
     });

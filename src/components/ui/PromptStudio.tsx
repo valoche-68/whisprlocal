@@ -77,13 +77,16 @@ export default function PromptStudio({ className = "", kind = "cleanup" }: Promp
 
   const isCloudMode = selectIsCloudCleanupMode(effectiveSettings);
   const useCleanupModel = effectiveSettings.useCleanupModel;
+  const cleanupMode = effectiveSettings.cleanupMode;
   const cleanupModel = effectiveSettings.cleanupModel;
+  const cleanupRemoteUrl = effectiveSettings.cleanupRemoteUrl;
 
   const isCloudDictationAgent = selectIsCloudDictationAgentMode(effectiveSettings);
   const useDictationAgent = effectiveSettings.useDictationAgent;
   const dictationAgentMode = effectiveSettings.dictationAgentMode;
   const dictationAgentProvider = effectiveSettings.dictationAgentProvider;
   const dictationAgentModel = effectiveSettings.dictationAgentModel;
+  const dictationAgentRemoteUrl = effectiveSettings.dictationAgentRemoteUrl;
 
   const isCloudTranslation = selectIsCloudTranslationMode(effectiveSettings);
   const useDictationTranslation = effectiveSettings.useDictationTranslation;
@@ -195,6 +198,10 @@ export default function PromptStudio({ className = "", kind = "cleanup" }: Promp
         });
 
         if (!agent.reachable) {
+          if (dictationAgentMode === "self-hosted" && !(dictationAgentRemoteUrl || "").trim()) {
+            setTestResult(t("notes.actions.errors.noEndpoint"));
+            return;
+          }
           setTestResult(t("promptStudio.test.noModelSelected"));
           return;
         }
@@ -220,15 +227,21 @@ export default function PromptStudio({ className = "", kind = "cleanup" }: Promp
         return;
       }
 
+      const isSelfHostedCleanup = !isCloudMode && cleanupMode === "self-hosted";
       const cleanupProvider = isCloudMode
         ? "openwhispr"
-        : (cleanupModel && getModelProvider(cleanupModel)) || "openai";
+        : isSelfHostedCleanup
+          ? "self-hosted"
+          : cleanupMode === "local"
+            ? "local"
+            : (cleanupModel && getModelProvider(cleanupModel)) || "openai";
 
       logger.debug(
         "PromptStudio test starting",
         {
           useCleanupModel,
           isCloudMode,
+          cleanupMode,
           cleanupModel,
           cleanupProvider,
           testTextLength: testText.length,
@@ -242,12 +255,17 @@ export default function PromptStudio({ className = "", kind = "cleanup" }: Promp
         return;
       }
 
-      if (!isCloudMode && !cleanupModel) {
+      if (isSelfHostedCleanup && !(cleanupRemoteUrl || "").trim()) {
+        setTestResult(t("notes.actions.errors.noEndpoint"));
+        return;
+      }
+
+      if (!isCloudMode && !isSelfHostedCleanup && !cleanupModel) {
         setTestResult(t("promptStudio.test.noModelSelected"));
         return;
       }
 
-      if (!isCloudMode) {
+      if (!isCloudMode && !isSelfHostedCleanup) {
         const providerConfig = PROVIDER_CONFIG[cleanupProvider] || {
           label: cleanupProvider.charAt(0).toUpperCase() + cleanupProvider.slice(1),
         };
@@ -468,11 +486,18 @@ export default function PromptStudio({ className = "", kind = "cleanup" }: Promp
                   { isCloudTranslation }
                 ).displayProvider
               : "";
+            const cleanupDisplayProvider = isCloudMode
+              ? "openwhispr"
+              : cleanupMode === "self-hosted"
+                ? "self-hosted"
+                : cleanupMode === "local"
+                  ? "local"
+                  : "";
             const scopeProvider = isTranslate
               ? translationDisplayProvider
               : isAgent
                 ? agentDisplayProvider
-                : "";
+                : cleanupDisplayProvider;
             const testProvider =
               isAgent || isTranslate
                 ? scopeProvider
@@ -489,7 +514,9 @@ export default function PromptStudio({ className = "", kind = "cleanup" }: Promp
             const displayProvider =
               testProvider === "custom"
                 ? t("promptStudio.test.customEndpoint")
-                : providerConfig.label;
+                : testProvider === "self-hosted"
+                  ? t("settingsPage.aiModels.modes.selfHosted")
+                  : providerConfig.label;
 
             return (
               <div className="divide-y divide-border/60 dark:divide-border-subtle">

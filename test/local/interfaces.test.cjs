@@ -45,8 +45,24 @@ test("network policy refuses official and unconfigured services, preserves downl
   assert.throws(() => assertAllowed("https://huggingface.co/a", { configuredOnly: true }), {
     code: "NETWORK_POLICY",
   });
+  setConfigured([
+    "speech-bare.example.org/v1",
+    "openwhispr.com",
+    "file:/etc/passwd",
+    "//evil.example.org",
+  ]);
+  assert.equal(isAllowed("https://speech-bare.example.org/v1/models"), true);
+  assertAllowed("https://speech-bare.example.org/v1/models", { configuredOnly: true });
+  assertAllowed("wss://speech-bare.example.org/v1/audio/transcriptions/stream", {
+    configuredOnly: true,
+  });
+  assert.equal(isAllowed("http://speech-bare.example.org/v1/models"), false);
+  assert.equal(isAllowed("https://openwhispr.com/v1"), false);
+  assert.equal(isAllowed("https://file/etc/passwd"), false);
+  assert.equal(isAllowed("https://evil.example.org"), false);
   setConfigured([]);
   assert.equal(isAllowed("https://speech.example.org/v1"), false);
+  assert.equal(isAllowed("https://speech-bare.example.org/v1"), false);
 });
 test("CLI and MCP use authenticated loopback requests and validate operations", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wl-test-"));

@@ -66,7 +66,11 @@ export function isSecureHttpEndpoint(url: string): boolean {
  */
 export function withHttpsScheme(url: string): string {
   const trimmed = url.trim();
-  return !trimmed || trimmed.includes("://") ? trimmed : `https://${trimmed}`;
+  if (!trimmed || trimmed.includes("://") || trimmed.startsWith("//")) return trimmed;
+  // Keep explicit non-port schemes (file:/..., javascript:..., mailto:...) intact
+  // so downstream http/https protocol gates reject them instead of treating the scheme as a host.
+  if (/^[a-z][a-z0-9+.-]*:(?!\d+(?:[/?#]|$))/i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
 }
 
 // A bare "host/path" base still matches, and a subdomain counts as the same provider.

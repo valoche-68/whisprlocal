@@ -102,9 +102,9 @@ class GnomeGlobalShortcutsPortal {
   async registerKeybinding(preferredTrigger, callback) {
     if (!(await this.init())) return false;
 
-    await this.unregisterKeybinding();
-    this.callback = callback;
-
+    const previousSession = this.sessionHandle;
+    const generation = (this.bindingGeneration = (this.bindingGeneration || 0) + 1);
+    let newSession;
     try {
       const sessionToken = this._newToken();
       const createRequestToken = this._newToken();
@@ -119,16 +119,14 @@ class GnomeGlobalShortcutsPortal {
         ],
         createRequestToken
       );
-      this.sessionHandle = readDict(session).get("session_handle");
-      if (!this.sessionHandle) throw new Error("Portal did not return a session handle");
-
-      await this._listenForShortcutEvents();
+      newSession = readDict(session).get("session_handle");
+      if (!newSession) throw new Error("Portal did not return a session handle");
       const bindRequestToken = this._newToken();
       const result = await this._request(
         "BindShortcuts",
         "oa(sa{sv})sa{sv}",
         [
-          this.sessionHandle,
+          newSession,
           [
             [
               "dictation",
@@ -148,6 +146,19 @@ class GnomeGlobalShortcutsPortal {
         throw new Error("Portal did not bind the dictation shortcut");
       }
 
+      if (generation !== this.bindingGeneration) {
+        await this._closeShortcutSession(newSession);
+        return false;
+      }
+      if (!this.activationListener) await this._listenForShortcutEvents();
+      if (generation !== this.bindingGeneration) {
+        if (!this.sessionHandle) this._removeShortcutListeners();
+        await this._closeShortcutSession(newSession);
+        return false;
+      }
+      this.sessionHandle = newSession;
+      this.callback = callback;
+      await this._closeShortcutSession(previousSession);
       debugLogger.log("[GnomeGlobalShortcutsPortal] Dictation shortcut registered");
       return true;
     } catch (err) {
@@ -155,18 +166,22 @@ class GnomeGlobalShortcutsPortal {
         "[GnomeGlobalShortcutsPortal] Failed to register dictation shortcut:",
         err.message
       );
-      await this.unregisterKeybinding();
+      await this._closeShortcutSession(newSession);
       return false;
     }
   }
 
   async unregisterKeybinding() {
+    this.bindingGeneration = (this.bindingGeneration || 0) + 1;
     this._removeShortcutListeners();
     this.callback = null;
-    if (!this.sessionHandle || !this.bus) return;
-
     const sessionHandle = this.sessionHandle;
     this.sessionHandle = null;
+    await this._closeShortcutSession(sessionHandle);
+  }
+
+  async _closeShortcutSession(sessionHandle) {
+    if (!sessionHandle || !this.bus) return;
     try {
       await this._invoke({
         destination: PORTAL_SERVICE,

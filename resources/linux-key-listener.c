@@ -317,6 +317,15 @@ static int add_device(const char *path, unsigned char *available_keys, int check
         return -1;
     }
 
+    char name[256] = "Unknown";
+    if (ioctl(fd, EVIOCGNAME(sizeof(name)), name) >= 0 &&
+        (!strcasecmp(name, "openwhispr-paste") ||
+         !strcasecmp(name, "openwhispr-media") ||
+         !strcasecmp(name, "ydotoold virtual device"))) {
+        close(fd);
+        return -1;
+    }
+
     unsigned char key_bits[KEY_BITS_SIZE] = {0};
     if (!read_watched_keys(fd, key_bits)) {
         close(fd);
@@ -340,8 +349,6 @@ static int add_device(const char *path, unsigned char *available_keys, int check
 
     device_fds[device_count++] = fd;
 
-    char name[256] = "Unknown";
-    ioctl(fd, EVIOCGNAME(sizeof(name)), name);
     fprintf(stderr, "Monitoring keyboard: %s (%s)\n", name, path);
     return fd;
 }

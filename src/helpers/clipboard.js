@@ -142,7 +142,7 @@ const WL_COPY_TIMEOUT_MS = 200;
 const MAX_ARG_BYTES = 128 * 1024;
 
 function spawnWlCopy(flags, text) {
-  if (Buffer.byteLength(text) < MAX_ARG_BYTES) {
+  if (Buffer.byteLength(text) < MAX_ARG_BYTES && !text.includes("\0")) {
     return spawnSync("wl-copy", [...flags, "--", text], {
       stdio: "ignore",
       timeout: WL_COPY_TIMEOUT_MS,
@@ -270,6 +270,7 @@ class ClipboardManager {
       try {
         const result = spawnSync("xsel", ["--primary", "--input"], {
           input: text,
+          stdio: ["pipe", "ignore", "ignore"],
           timeout: 200,
         });
         if (result.status === 0) return false;
@@ -347,7 +348,7 @@ class ClipboardManager {
   _writeClipboardTextAll(text) {
     if (this._isWayland() && this.commandExists("wl-copy")) {
       try {
-        spawnSync("wl-copy", ["--", text], { timeout: 200 });
+        spawnWlCopy([], text);
       } catch {}
     }
     if (process.platform === "linux" && this.commandExists("xclip")) {
@@ -357,7 +358,11 @@ class ClipboardManager {
     }
     if (process.platform === "linux" && this.commandExists("xsel")) {
       try {
-        spawnSync("xsel", ["--clipboard", "--input"], { input: text, timeout: 200 });
+        spawnSync("xsel", ["--clipboard", "--input"], {
+          input: text,
+          stdio: ["pipe", "ignore", "ignore"],
+          timeout: 200,
+        });
       } catch {}
     }
     clipboard.writeText(text);
@@ -1015,42 +1020,59 @@ class ClipboardManager {
     this.safeLog("🔄 Clipboard restored");
   }
 
+  _isWaylandClipboardUnchanged(expectedText) {
+    if (process.platform !== "linux" || !this._isWayland()) return true;
+    const currentWayland = this._readWaylandClipboardText();
+    if (currentWayland !== null) return currentWayland === expectedText;
+    // If wl-paste is available and returned null, the Wayland clipboard no longer
+    // holds text (e.g. the user copied an image or cleared it) -> do not overwrite.
+    return !this.commandExists("wl-paste");
+  }
+
   async _restoreClipboardAfterDelay(
     original,
-    { delayMs, expectedText, expectedSession, restore } = {}
+    { delayMs, expectedText, expectedSession, restore, afterDelay } = {}
   ) {
-    if (!original) return;
+    if (!original && !afterDelay) return;
     await new Promise((resolve) => setTimeout(resolve, delayMs));
 
-    const holdsSession =
-      typeof expectedSession === "string" && this._holdsPasteSession(expectedSession);
-    // An app that rewrote the transcript (a format stripper) drops the session tag,
-    // so the text check still applies.
-    if (!holdsSession && typeof expectedText === "string") {
-      let currentText = null;
-      try {
-        currentText = clipboard.readText();
-      } catch {}
+    try {
+      if (original) {
+        const holdsSession =
+          typeof expectedSession === "string" && this._holdsPasteSession(expectedSession);
+        let shouldRestore = true;
+        // An app that rewrote the transcript (a format stripper) drops the session tag,
+        // so the text check still applies.
+        if (!holdsSession && typeof expectedText === "string") {
+          let currentText = null;
+          try {
+            currentText = clipboard.readText();
+          } catch {}
 
-      if (currentText !== expectedText) {
-        debugLogger.debug(
-          "Skipping clipboard restore because clipboard changed",
-          {
-            expectedLength: expectedText.length,
-            currentLength: typeof currentText === "string" ? currentText.length : null,
-          },
-          "clipboard"
-        );
-        return;
+          if (currentText !== expectedText || !this._isWaylandClipboardUnchanged(expectedText)) {
+            debugLogger.debug(
+              "Skipping clipboard restore because clipboard changed",
+              {
+                expectedLength: expectedText.length,
+                currentLength: typeof currentText === "string" ? currentText.length : null,
+              },
+              "clipboard"
+            );
+            shouldRestore = false;
+          }
+        }
+
+        if (shouldRestore) {
+          if (restore) {
+            restore();
+          } else {
+            this._restoreClipboard(original);
+          }
+        }
       }
+    } finally {
+      afterDelay?.();
     }
-
-    if (restore) {
-      restore();
-      return;
-    }
-
-    this._restoreClipboard(original);
   }
 
   // Reading the tag never requests the transcript itself, which would count as the
@@ -1285,12 +1307,6 @@ class ClipboardManager {
             delayMs: 0,
             expectedText: text,
             restore: () => {
-              if (
-                platform === "linux" &&
-                this._isWayland() &&
-                this._readWaylandClipboardText() !== text
-              )
-                return;
               if (platform === "linux" && this._isWayland() && originalClipboard.type === "text") {
                 this._writeClipboardWayland(originalClipboard.data, webContents);
               } else this._restoreClipboard(originalClipboard);
@@ -1904,35 +1920,39 @@ class ClipboardManager {
       "clipboard"
     );
 
+    const restorePrimaryIfUnchanged = () => {
+      if (originalPrimary == null) return;
+      if (typeof expectedText === "string" && this._readPrimarySelection() !== expectedText) {
+        debugLogger.debug(
+          "Skipping primary selection restore because selection changed",
+          { expectedLength: expectedText.length },
+          "clipboard"
+        );
+        return;
+      }
+      this._writePrimarySelection(originalPrimary);
+    };
+
     const restoreClipboard = () => {
       const delay = isKde && isWayland ? RESTORE_DELAYS.linux_kde_wayland : RESTORE_DELAYS.linux;
-      if (originalClipboard != null) {
-        return this._restoreClipboardAfterDelay(originalClipboard, {
-          delayMs: delay,
-          expectedText,
-          restore: () => {
-            if (isWayland && originalClipboard.type === "text") {
-              this._writeClipboardWayland(originalClipboard.data, webContents);
-            } else {
-              this._restoreClipboard(originalClipboard);
-            }
-            if (originalPrimary != null) {
-              this._writePrimarySelection(originalPrimary);
-            }
-          },
-        });
+      if (originalClipboard == null && originalPrimary == null) {
+        return Promise.resolve();
       }
-      if (originalPrimary != null) {
-        return this._restoreClipboardAfterDelay(
-          { type: "text", data: "" },
-          {
-            delayMs: delay,
-            expectedText,
-            restore: () => this._writePrimarySelection(originalPrimary),
-          }
-        );
-      }
-      return Promise.resolve();
+      return this._restoreClipboardAfterDelay(originalClipboard, {
+        delayMs: delay,
+        expectedText,
+        restore:
+          originalClipboard != null
+            ? () => {
+                if (isWayland && originalClipboard.type === "text") {
+                  this._writeClipboardWayland(originalClipboard.data, webContents);
+                } else {
+                  this._restoreClipboard(originalClipboard);
+                }
+              }
+            : undefined,
+        afterDelay: originalPrimary != null ? restorePrimaryIfUnchanged : undefined,
+      });
     };
 
     // Pre-detect the target window BEFORE our window takes focus or blurs,
@@ -1943,7 +1963,7 @@ class ClipboardManager {
     const preDetectTargetWindow = () => {
       if (!xdotoolSeesTarget) return null;
       try {
-        const result = spawnSync("xdotool", ["getactivewindow"]);
+        const result = spawnSync("xdotool", ["getactivewindow"], { timeout: 1000 });
         return result.status === 0 ? result.stdout.toString().trim() || null : null;
       } catch {
         return null;
@@ -1956,7 +1976,7 @@ class ClipboardManager {
         const args = windowId
           ? ["getwindowclassname", windowId]
           : ["getactivewindow", "getwindowclassname"];
-        const result = spawnSync("xdotool", args);
+        const result = spawnSync("xdotool", args, { timeout: 1000 });
         return result.status === 0 ? result.stdout.toString().toLowerCase().trim() || null : null;
       } catch {
         return null;
@@ -2017,34 +2037,51 @@ class ClipboardManager {
       return { pasted: false, reason: "modifiers-held", restoreComplete: Promise.resolve() };
     }
 
+    // On KDE/Hyprland/COSMIC Wayland, XWayland's xdotool often reports the last
+    // focused X11 window (including our own window) even when a native Wayland
+    // terminal or app is focused. Query the Wayland compositor first and only
+    // trust XWayland window ID/PID metadata when it matches the active window.
+    let nativeWindowClass = null;
+    if (isKde) {
+      nativeWindowClass = this._detectKdeWindowClass();
+      if (nativeWindowClass) {
+        debugLogger.debug(
+          "KDE window class detected",
+          { detectedWindowClass: nativeWindowClass },
+          "clipboard"
+        );
+      }
+    } else if (isHyprland) {
+      nativeWindowClass = this._detectHyprlandWindowClass();
+      if (nativeWindowClass) {
+        debugLogger.debug(
+          "Hyprland window class detected",
+          { detectedWindowClass: nativeWindowClass },
+          "clipboard"
+        );
+      }
+    } else if (isCosmic) {
+      nativeWindowClass = await getCosmicActiveAppId();
+      if (options.isCancelled?.()) throw pasteCancelledError();
+      if (nativeWindowClass) {
+        debugLogger.debug(
+          "COSMIC window class detected",
+          { detectedWindowClass: nativeWindowClass },
+          "clipboard"
+        );
+      }
+    }
+
     // A guarded paste must use the focus the final probe approved. Restoring
     // a window detected before that probe could redirect it after focus moved.
-    const targetWindowId = options.validateTarget ? null : preDetectTargetWindow();
-    let detectedWindowClass = preDetectWindowClass(targetWindowId);
+    const x11TargetWindowId = options.validateTarget ? null : preDetectTargetWindow();
+    const x11WindowClass = preDetectWindowClass(x11TargetWindowId);
+    const normalizedNativeClass = nativeWindowClass?.trim().toLowerCase() || null;
+    const x11MatchesActive = !normalizedNativeClass || x11WindowClass === normalizedNativeClass;
 
-    if (!detectedWindowClass && isKde) {
-      detectedWindowClass = this._detectKdeWindowClass();
-      if (detectedWindowClass) {
-        debugLogger.debug("KDE window class detected", { detectedWindowClass }, "clipboard");
-      }
-    }
-
-    if (!detectedWindowClass && isHyprland) {
-      detectedWindowClass = this._detectHyprlandWindowClass();
-      if (detectedWindowClass) {
-        debugLogger.debug("Hyprland window class detected", { detectedWindowClass }, "clipboard");
-      }
-    }
-
-    if (!detectedWindowClass && isCosmic) {
-      detectedWindowClass = await getCosmicActiveAppId();
-      if (options.isCancelled?.()) throw pasteCancelledError();
-      if (detectedWindowClass) {
-        debugLogger.debug("COSMIC window class detected", { detectedWindowClass }, "clipboard");
-      }
-    }
-
-    const detectedWindowPid = preDetectWindowPid(targetWindowId);
+    const targetWindowId = x11MatchesActive ? x11TargetWindowId : null;
+    const detectedWindowClass = nativeWindowClass || x11WindowClass;
+    const detectedWindowPid = x11MatchesActive ? preDetectWindowPid(targetWindowId) : null;
     const detectedWindowComm = preDetectWindowComm(detectedWindowPid);
     const detectedIsElectron = preDetectIsElectron(detectedWindowPid);
     if (detectedIsElectron) {
@@ -2057,7 +2094,8 @@ class ClipboardManager {
     const detectedIsVSCode = windowSignals.some((signal) =>
       LINUX_VSCODE_CLASSES.has(signal.trim().toLowerCase())
     );
-    const signalsMatch = (needle) => windowSignals.some((signal) => signal.includes(needle));
+    const signalsMatch = (needle) =>
+      windowSignals.some((signal) => signal.toLowerCase().includes(needle));
     const detectedIsKonsole = signalsMatch("konsole");
     const isTerminalTarget = windowSignals.some((signal) =>
       this.isLinuxTerminalWindowClass(signal)

@@ -15,6 +15,8 @@ class LinuxPortalAudioManager {
     this.onError = null;
     this.onWarning = null;
     this.isStopping = false;
+    this.stoppingProcesses = new WeakSet();
+    this.stopPromise = null;
     this.cachedCapability = null;
     this.capabilityPromise = null;
   }
@@ -122,6 +124,7 @@ class LinuxPortalAudioManager {
 
     await new Promise((resolve, reject) => {
       let settled = false;
+      let terminalErrorReported = false;
       const timeout = setTimeout(() => {
         finish(reject, new Error("Timed out starting Linux PipeWire system audio capture."), true);
       }, START_TIMEOUT_MS);
@@ -130,10 +133,32 @@ class LinuxPortalAudioManager {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
-        if (shouldStop) {
+        if (shouldStop && this.process === child) {
           void this.stop();
         }
         callback(value);
+      };
+
+      const handleStderrMessage = (message) => {
+        if (message.type === "start") {
+          finish(resolve);
+          return;
+        }
+
+        if (message.type === "warning") {
+          this.onWarning?.(message);
+          return;
+        }
+
+        if (message.type === "error") {
+          terminalErrorReported = true;
+          const error = this._buildProcessError(message);
+          if (!settled) {
+            finish(reject, error, true);
+          } else {
+            this.onError?.(error);
+          }
+        }
       };
 
       child.stdout.on("data", (chunk) => {
@@ -142,39 +167,31 @@ class LinuxPortalAudioManager {
       });
 
       child.stderr.on("data", (chunk) => {
-        this._consumeStderr(chunk, (message) => {
-          if (message.type === "start") {
-            finish(resolve);
-            return;
-          }
-
-          if (message.type === "warning") {
-            this.onWarning?.(message);
-            return;
-          }
-
-          if (message.type === "error") {
-            const error = this._buildProcessError(message);
-            if (!settled) {
-              finish(reject, error, true);
-            } else {
-              this.onError?.(error);
-            }
-          }
-        });
+        if (this.process !== child) return;
+        this._consumeStderr(chunk, handleStderrMessage);
       });
 
       child.on("error", (error) => {
         if (this.process === child) {
           this.process = null;
+          this.stderrBuffer = "";
         }
+        this.stoppingProcesses.delete(child);
         finish(reject, error);
       });
 
-      child.on("exit", (code, signal) => {
-        const wasStopping = this.isStopping;
-        if (this.process === child) {
+      child.on("close", (code, signal) => {
+        if (this.process === child && this.stderrBuffer.trim()) {
+          this._consumeStderr("\n", handleStderrMessage);
+        }
+
+        const isCurrentProcess = this.process === child;
+        const wasStopping =
+          this.stoppingProcesses.has(child) || (isCurrentProcess && this.isStopping);
+        this.stoppingProcesses.delete(child);
+        if (isCurrentProcess) {
           this.process = null;
+          this.stderrBuffer = "";
         }
 
         if (!settled) {
@@ -187,7 +204,7 @@ class LinuxPortalAudioManager {
           return;
         }
 
-        if (!wasStopping) {
+        if (isCurrentProcess && !wasStopping && !terminalErrorReported) {
           this.onError?.(
             new Error(
               `Linux PipeWire audio helper exited unexpectedly (code ${code ?? "null"}, signal ${signal ?? "null"}).`
@@ -200,42 +217,59 @@ class LinuxPortalAudioManager {
 
   async stop() {
     if (!this.process) {
+      if (this.stopPromise) {
+        await this.stopPromise;
+      }
       return;
     }
 
     const child = this.process;
-    this.isStopping = true;
-
-    await new Promise((resolve) => {
-      const timeout = setTimeout(() => {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          resolve();
-        }
-      }, STOP_TIMEOUT_MS);
-
-      child.once("exit", () => {
-        clearTimeout(timeout);
-        resolve();
-      });
-
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        clearTimeout(timeout);
-        resolve();
-      }
-    });
-
-    if (this.process === child) {
-      this.process = null;
-    }
+    this.process = null;
     this.stderrBuffer = "";
     this.onChunk = null;
     this.onError = null;
     this.onWarning = null;
-    this.isStopping = false;
+    this.isStopping = true;
+    this.stoppingProcesses.add(child);
+
+    const pendingStop = new Promise((resolve) => {
+      let done = false;
+      const settle = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timeout);
+        child.removeListener("close", settle);
+        child.removeListener("error", settle);
+        resolve();
+      };
+
+      const timeout = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          settle();
+        }
+      }, STOP_TIMEOUT_MS);
+
+      child.once("close", settle);
+      child.once("error", settle);
+
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        settle();
+      }
+    }).finally(() => {
+      if (!this.process) {
+        this.isStopping = false;
+      }
+      if (this.stopPromise === pendingStop) {
+        this.stopPromise = null;
+      }
+    });
+
+    this.stopPromise = pendingStop;
+    await pendingStop;
   }
 
   _prepareBinary() {
@@ -328,11 +362,12 @@ class LinuxPortalAudioManager {
         finish(reject, error);
       });
 
-      child.on("exit", (code) => {
+      child.on("close", (code, signal) => {
         if (settled) return;
 
         if (code !== 0) {
-          const message = stderr.trim() || stdout.trim() || `exit code ${code}`;
+          const message =
+            stderr.trim() || stdout.trim() || (signal ? `signal ${signal}` : `exit code ${code}`);
           finish(reject, new Error(message));
           return;
         }

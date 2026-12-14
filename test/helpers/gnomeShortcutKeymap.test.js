@@ -248,7 +248,7 @@ test("Hold reports each portal down and up for the debug log before acting on it
   assert.deepEqual(order, ["log:dictation:down", "down", "log:dictation:up", "up"]);
 });
 
-test("Hold falling back to Tap binds the keysym and reads the keymap once", async () => {
+test("a rejected Hold shortcut does not install an unrequested Tap binding", async () => {
   const { manager, calls } = loadManager();
   manager.globalShortcutsPortal = {
     registerKeybinding: async () => false,
@@ -256,7 +256,7 @@ test("Hold falling back to Tap binds the keysym and reads the keymap once", asyn
   };
 
   assert.equal(await manager.registerPushToTalk("F16", () => {}), false);
-  assert.equal(writtenBinding(calls), "XF86Launch7");
+  assert.equal(writtenBinding(calls), undefined);
   assert.equal(calls.filter(([command]) => command === "xkbcomp").length, 1);
 });
 

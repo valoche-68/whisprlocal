@@ -18,7 +18,7 @@ const FALLBACK_HOTKEYS = ["F8", "F9", "Control+Shift+Space"];
 const DEFAULT_HOTKEY = "Control+Super";
 
 // Dictation has a dedicated native path because it also supports push-to-talk.
-const LINUX_NATIVE_TAP_SLOTS = new Set(["meeting", "voiceAgent", "translation"]);
+const LINUX_NATIVE_TAP_SLOTS = new Set(["meeting", "voiceAgent", "translation", "readAloud"]);
 
 // Settings titles that name each slot in a conflict message, as the renderer does.
 const SLOT_LABEL_KEYS = {
@@ -26,6 +26,7 @@ const SLOT_LABEL_KEYS = {
   voiceAgent: "settingsPage.general.voiceAgentHotkey.title",
   translation: "settingsPage.general.translationHotkey.title",
   meeting: "settingsPage.general.meetingHotkey.title",
+  readAloud: "accessibility.readAloudShortcut",
 };
 
 // KDE registration failure reasons — reuse existing i18n keys
@@ -100,6 +101,47 @@ function normalizeToAccelerator(hotkey) {
 
 function isUnsupportedFnCombination(hotkey) {
   return /^Fn\+/i.test(hotkey || "");
+}
+
+function canonicalizeGnomeShortcut(hotkey) {
+  if (typeof GnomeShortcutManager.convertToGnomeFormat !== "function") return null;
+  const formatted = GnomeShortcutManager.convertToGnomeFormat(hotkey);
+  if (!formatted) return null;
+  const mods = [];
+  const key = formatted.replace(/<(\w+)>/gi, (_, mod) => {
+    const name = mod.toLowerCase();
+    mods.push(name === "primary" || name === "ctrl" ? "control" : name);
+    return "";
+  });
+  mods.sort();
+  return mods.map((m) => `<${m}>`).join("") + key.toLowerCase();
+}
+
+function canonicalizeConflictHotkey(hotkey) {
+  if (!hotkey || typeof hotkey !== "string") return null;
+  const parts = hotkey
+    .split("+")
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean);
+  if (parts.length === 0) return null;
+  if (parts.length === 1) return parts[0];
+  const normalizeMod = (token) => {
+    if (token === "commandorcontrol" || token === "cmdorctrl") {
+      return process.platform === "darwin" ? "command" : "control";
+    }
+    if (token === "ctrl" || token === "control" || token === "primary") return "control";
+    if (token === "alt" || token === "option") return "alt";
+    if (token === "shift") return "shift";
+    if (token === "super" || token === "meta" || token === "win") return "super";
+    if (token === "cmd" || token === "command") return "command";
+    return token;
+  };
+  if (isModifierOnlyHotkey(hotkey)) {
+    return [...new Set(parts.map(normalizeMod))].sort().join("+");
+  }
+  const key = parts.pop();
+  const mods = [...new Set(parts.map(normalizeMod))].sort();
+  return [...mods, key].join("+");
 }
 
 // Suggested alternative hotkeys when registration fails
@@ -234,6 +276,20 @@ class HotkeyManager extends EventEmitter {
     return (usable.length > 0 ? usable : FALLBACK_HOTKEYS.filter(isUsable)).slice(0, 3);
   }
 
+  _gnomeSupportsSlot(slotName) {
+    if (!this.gnomeManager) return false;
+    if (slotName === "meeting" || slotName === "voiceAgent" || slotName === "translation") {
+      return true;
+    }
+    if (slotName === "readAloud") {
+      return (
+        typeof this.gnomeManager.setReadAloudCallback === "function" ||
+        typeof this.gnomeManager.setSlotCallback === "function"
+      );
+    }
+    return false;
+  }
+
   async registerSlot(slotName, hotkeyInput, callback, options) {
     const hotkeys = parseHotkeyList(hotkeyInput);
     if (hotkeys.length === 0) {
@@ -266,63 +322,110 @@ class HotkeyManager extends EventEmitter {
 
     // On GNOME (X11 or Wayland), route named slots through native gsettings
     if (this.useGnome && this.gnomeManager && LINUX_NATIVE_TAP_SLOTS.has(slotName)) {
-      const gnomeHotkey = GnomeShortcutManager.convertToGnomeFormat(hotkey);
-      if (!gnomeHotkey) {
+      const conflict = this._findSlotConflict(slotName, hotkey);
+      if (conflict) return conflict;
+
+      if (!this._gnomeSupportsSlot(slotName)) {
+        if (GnomeShortcutManager.isWayland()) {
+          debugLogger.log(
+            `[HotkeyManager] GNOME shortcut manager does not support slot "${slotName}" on Wayland`
+          );
+          return {
+            success: false,
+            error: i18nMain.t("hotkey.errors.registrationFailed", { hotkey }),
+          };
+        }
+      } else {
+        const gnomeHotkey = GnomeShortcutManager.convertToGnomeFormat(hotkey);
+        if (!gnomeHotkey) {
+          debugLogger.log(
+            `[HotkeyManager] Could not convert hotkey "${hotkey}" to GNOME format for slot "${slotName}"`
+          );
+          return {
+            success: false,
+            error: i18nMain.t("hotkey.errors.registrationFailed", { hotkey }),
+          };
+        }
+
+        const result = await this.gnomeManager.registerKeybinding(gnomeHotkey, slotName);
+        if (result !== true) {
+          debugLogger.log(
+            `[HotkeyManager] GNOME keybinding registration failed for slot "${slotName}" ("${hotkey}")`
+          );
+          return {
+            success: false,
+            error:
+              GNOME_FAILURE_REASONS[result]?.(hotkey) ||
+              i18nMain.t("hotkey.errors.registrationFailed", { hotkey }),
+          };
+        }
+
+        if (slotName === "meeting") {
+          this.gnomeManager.setMeetingCallback(callback);
+        } else if (slotName === "voiceAgent") {
+          this.gnomeManager.setVoiceAgentCallback(callback);
+        } else if (slotName === "translation") {
+          this.gnomeManager.setTranslationCallback(callback);
+        } else if (slotName === "readAloud") {
+          if (typeof this.gnomeManager.setReadAloudCallback === "function") {
+            this.gnomeManager.setReadAloudCallback(callback);
+          } else {
+            this.gnomeManager.setSlotCallback(slotName, callback);
+          }
+        }
+
+        const slot = this._ensureSlot(slotName);
+        slot.hotkeys = [hotkey];
+        slot.callback = callback;
+        slot.accelerators = [];
+        this.slots.set(slotName, slot);
+
         debugLogger.log(
-          `[HotkeyManager] Could not convert hotkey "${hotkey}" to GNOME format for slot "${slotName}"`
+          `[HotkeyManager] GNOME slot "${slotName}" set to "${hotkey}" (GNOME format: "${gnomeHotkey}")`
         );
-        return {
-          success: false,
-          error: i18nMain.t("hotkey.errors.registrationFailed", { hotkey }),
-        };
+        return { success: true, hotkey };
       }
-
-      if (slotName === "meeting") {
-        this.gnomeManager.setMeetingCallback(callback);
-      } else if (slotName === "voiceAgent") {
-        this.gnomeManager.setVoiceAgentCallback(callback);
-      } else if (slotName === "translation") {
-        this.gnomeManager.setTranslationCallback(callback);
-      }
-
-      const result = await this.gnomeManager.registerKeybinding(gnomeHotkey, slotName);
-      if (result !== true) {
-        debugLogger.log(
-          `[HotkeyManager] GNOME keybinding registration failed for slot "${slotName}" ("${hotkey}")`
-        );
-        return {
-          success: false,
-          error:
-            GNOME_FAILURE_REASONS[result]?.(hotkey) ||
-            i18nMain.t("hotkey.errors.registrationFailed", { hotkey }),
-        };
-      }
-
-      const slot = this._ensureSlot(slotName);
-      slot.hotkeys = [hotkey];
-      slot.callback = callback;
-      slot.accelerators = [];
-      this.slots.set(slotName, slot);
-
-      debugLogger.log(
-        `[HotkeyManager] GNOME slot "${slotName}" set to "${hotkey}" (GNOME format: "${gnomeHotkey}")`
-      );
-      return { success: true, hotkey };
     }
 
     // On KDE (X11 or Wayland), route persistent slots through KGlobalAccel D-Bus.
     // Temporary slots like "cancel" stay on globalShortcut to avoid stale
     // KGlobalAccel registrations after crash (Escape would stop working system-wide).
     if (this.useKDE && this.kdeManager && slotName !== "cancel") {
-      this.unregisterSlot(slotName);
+      const conflict = this._findSlotConflict(slotName, hotkey);
+      if (conflict) return conflict;
+
+      const slot = this._ensureSlot(slotName);
+      const previousHotkeys = [...(slot.hotkeys || [])];
+      const previousHotkey = previousHotkeys[0] || null;
+      const previousCallback = slot.callback || callback;
+      const isPushToTalk = slotName === "dictation" && this.activationMode === "push";
+
+      await this.unregisterSlot(slotName);
 
       const result = await this.kdeManager.registerKeybinding(
         hotkey,
         slotName,
         callback,
-        slotName === "dictation" && this.activationMode === "push"
+        isPushToTalk
       );
       if (result !== true) {
+        if (previousHotkey) {
+          const restored = await this.kdeManager.registerKeybinding(
+            previousHotkey,
+            slotName,
+            previousCallback,
+            isPushToTalk
+          );
+          if (restored === true) {
+            slot.hotkeys = previousHotkeys;
+            slot.callback = previousCallback;
+            slot.accelerators = [];
+            this.slots.set(slotName, slot);
+            debugLogger.log(
+              `[HotkeyManager] Restored previous KDE slot "${slotName}" ("${previousHotkey}")`
+            );
+          }
+        }
         const reason =
           KDE_FAILURE_REASONS[result]?.(hotkey) ||
           i18nMain.t("hotkey.errors.registrationFailed", { hotkey });
@@ -333,7 +436,6 @@ class HotkeyManager extends EventEmitter {
         return { success: false, error: reason };
       }
 
-      const slot = this._ensureSlot(slotName);
       slot.hotkeys = [hotkey];
       slot.callback = callback;
       slot.accelerators = [];
@@ -386,28 +488,43 @@ class HotkeyManager extends EventEmitter {
 
     // On KDE (X11 or Wayland), persistent slots are managed via KGlobalAccel
     if (this.useKDE && this.kdeManager && slotName !== "cancel") {
-      this.kdeManager.unregisterKeybinding(slotName).catch((err) => {
-        debugLogger.warn(
-          `[HotkeyManager] Error unregistering KDE keybinding for slot "${slotName}":`,
-          err.message
-        );
-      });
-      slot.hotkeys = [];
-      slot.accelerators = [];
-      return;
+      return Promise.resolve(this.kdeManager.unregisterKeybinding(slotName))
+        .then((result) => {
+          if (result === false) return false;
+          slot.hotkeys = [];
+          slot.accelerators = [];
+          return true;
+        })
+        .catch((err) => {
+          debugLogger.warn(
+            `[HotkeyManager] Error unregistering KDE keybinding for slot "${slotName}":`,
+            err.message
+          );
+          return false;
+        });
     }
 
     // On GNOME, native slots are managed via gsettings, not globalShortcut
-    if (this.useGnome && this.gnomeManager && LINUX_NATIVE_TAP_SLOTS.has(slotName)) {
-      this.gnomeManager.unregisterKeybinding(slotName).catch((err) => {
-        debugLogger.warn(
-          `[HotkeyManager] Error unregistering GNOME keybinding for slot "${slotName}":`,
-          err.message
-        );
-      });
-      slot.hotkeys = [];
-      slot.accelerators = [];
-      return;
+    if (
+      this.useGnome &&
+      this.gnomeManager &&
+      LINUX_NATIVE_TAP_SLOTS.has(slotName) &&
+      this._gnomeSupportsSlot(slotName)
+    ) {
+      return Promise.resolve(this.gnomeManager.unregisterKeybinding(slotName))
+        .then((result) => {
+          if (result === false) return false;
+          slot.hotkeys = [];
+          slot.accelerators = [];
+          return true;
+        })
+        .catch((err) => {
+          debugLogger.warn(
+            `[HotkeyManager] Error unregistering GNOME keybinding for slot "${slotName}":`,
+            err.message
+          );
+          return false;
+        });
     }
 
     if (this.useHyprland && this.hyprlandManager && LINUX_NATIVE_TAP_SLOTS.has(slotName)) {
@@ -520,6 +637,7 @@ class HotkeyManager extends EventEmitter {
   getNativeListenerKeys(activationMode) {
     const keys = [];
     for (const [slotName, slot] of this.slots) {
+      if (slotName === "readAloud") continue;
       for (const hotkey of slot.hotkeys ?? []) {
         if (!hotkey || isGlobeLikeHotkey(hotkey) || isMouseButtonHotkey(hotkey)) continue;
         const pushToTalk = slotName === "dictation" && activationMode === "push";
@@ -962,9 +1080,16 @@ class HotkeyManager extends EventEmitter {
       isModifierOnlyHotkey(hotkey)
         ? null
         : normalizeToAccelerator(hotkey);
-    const hyprlandBinding = this.useHyprland
-      ? HyprlandShortcutManager.getCanonicalBinding(hotkey)
-      : null;
+    const hyprlandBinding =
+      this.useHyprland && typeof HyprlandShortcutManager.getCanonicalBinding === "function"
+        ? HyprlandShortcutManager.getCanonicalBinding(hotkey)
+        : null;
+    const kdeKeyCode =
+      this.useKDE && typeof KDEShortcutManager.convertToQtKeyCode === "function"
+        ? KDEShortcutManager.convertToQtKeyCode(hotkey)
+        : null;
+    const gnomeBinding = this.useGnome ? canonicalizeGnomeShortcut(hotkey) : null;
+    const canonicalHotkey = canonicalizeConflictHotkey(hotkey);
 
     for (const [otherSlotName, otherSlot] of this.slots) {
       if (otherSlotName === slotName) continue;
@@ -976,10 +1101,26 @@ class HotkeyManager extends EventEmitter {
           (otherHotkey) =>
             HyprlandShortcutManager.getCanonicalBinding(otherHotkey) === hyprlandBinding
         );
+      const hasEquivalentKdeBinding =
+        kdeKeyCode !== null &&
+        otherHotkeys.some(
+          (otherHotkey) => KDEShortcutManager.convertToQtKeyCode(otherHotkey) === kdeKeyCode
+        );
+      const hasEquivalentGnomeBinding =
+        gnomeBinding &&
+        otherHotkeys.some((otherHotkey) => canonicalizeGnomeShortcut(otherHotkey) === gnomeBinding);
+      const hasEquivalentCanonicalHotkey =
+        canonicalHotkey &&
+        otherHotkeys.some(
+          (otherHotkey) => canonicalizeConflictHotkey(otherHotkey) === canonicalHotkey
+        );
       const match =
         otherHotkeys.includes(hotkey) ||
         (accelerator && otherAccelerators.includes(accelerator)) ||
-        hasEquivalentHyprlandBinding;
+        hasEquivalentHyprlandBinding ||
+        hasEquivalentKdeBinding ||
+        hasEquivalentGnomeBinding ||
+        hasEquivalentCanonicalHotkey;
       if (match) {
         debugLogger.warn(
           `[HotkeyManager] Hotkey "${hotkey}" conflicts with slot "${otherSlotName}"`
@@ -1625,8 +1766,22 @@ class HotkeyManager extends EventEmitter {
 
       if (this.useGnome && this.gnomeManager) {
         debugLogger.log(`[HotkeyManager] Updating GNOME hotkey to "${primary}"`);
+        const previousHotkey = this.currentHotkey;
         const result = await this.registerGnomeDictationHotkey(primary, callback);
         if (result !== true) {
+          // A failed/cancelled GNOME Hold update can leave the rejected key bound in
+          // gsettings Tap via gnomeShortcut.registerPushToTalk's fallback path.
+          if (
+            this.activationMode === "push" &&
+            result === false &&
+            previousHotkey &&
+            primary !== previousHotkey &&
+            this.gnomeManager.registeredSlots?.has?.("dictation")
+          ) {
+            await Promise.resolve(this.gnomeManager.unregisterKeybinding?.("dictation")).catch(
+              () => {}
+            );
+          }
           return {
             success: false,
             message:

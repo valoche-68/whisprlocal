@@ -124,7 +124,11 @@ test("electron-builder.json preserves default Debian runtime depends, AppArmor p
   });
 });
 
-test("AppArmor profile template compiles cleanly when apparmor_parser is available", (t) => {
+test("AppArmor profile template compiles cleanly on AppArmor 4 hosts", (t) => {
+  if (!fs.existsSync("/etc/apparmor.d/abi/4.0")) {
+    t.skip("AppArmor 4 policy ABI is not installed on this host");
+    return;
+  }
   const parser = ["/sbin/apparmor_parser", "/usr/sbin/apparmor_parser", "apparmor_parser"].find(
     (candidate) => {
       const probe = spawnSync(candidate, ["--version"], { stdio: "ignore" });

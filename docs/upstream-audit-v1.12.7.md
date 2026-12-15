@@ -2,7 +2,7 @@
 
 - **Upstream tag**: `v1.12.7` (`afa4c34917b64e03b3a7263754f58bd32327394b`)
 - **Previous pin**: `v1.12.6` (`5f6c3ae89318d8ab67d6d7c79106a2f70d760db3`)
-- **Automated conflict report inspected**: `origin/upstream/v1.12.7` (`cc0cae52`, `.github/upstream-conflicts/v1.12.7.md`, 117 conflicting files)
+- **Automated conflict report inspected**: `origin/upstream/v1.12.7` (`cc0cae52`, `.github/upstream-conflicts/v1.12.7.md`, 111 conflicting files)
 - **Downstream app version**: kept at `0.5.2` (`package.json` / `package-lock.json` untouched)
 - **Ancestry strategy**: selective port of all compatible Linux/local/self-hosted changes followed by `git merge --no-ff -s ours v1.12.7` once verified.
 

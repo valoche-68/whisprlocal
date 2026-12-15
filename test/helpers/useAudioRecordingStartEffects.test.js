@@ -100,6 +100,7 @@ async function mountHook(t, route = MANAGED_ORUKEET) {
     if (root) await React.act(async () => root.unmount());
   });
   const noopDispose = () => () => {};
+  let mediaSessionId;
   installBrowserGlobals(t, {
     window: {
       electronAPI: {
@@ -112,8 +113,19 @@ async function mountHook(t, route = MANAGED_ORUKEET) {
         onStopDictation: noopDispose,
         // Main grants the microphone, as it does when nothing else holds it.
         dictationLifecycleStateChanged: async () => true,
-        pauseMediaPlayback: () => globalThis.__startEvents.push("pause"),
-        resumeMediaPlayback: () => globalThis.__startEvents.push("resume"),
+        pauseMediaPlayback: (sessionId) => {
+          assert.ok(sessionId, "pause must identify the media session");
+          assert.equal(mediaSessionId, undefined, "the previous session must end before pausing");
+          mediaSessionId = sessionId;
+          globalThis.__startEvents.push("pause");
+        },
+        resumeMediaPlayback: (sessionId, restore) => {
+          assert.ok(sessionId, "resume must identify the media session");
+          assert.equal(sessionId, mediaSessionId);
+          assert.equal(restore, true);
+          mediaSessionId = undefined;
+          globalThis.__startEvents.push("resume");
+        },
         registerCancelHotkey: () => globalThis.__startEvents.push("register"),
         unregisterCancelHotkey: () => globalThis.__startEvents.push("unregister"),
       },
@@ -269,8 +281,8 @@ test("a stop during the connect resumes media and releases Escape", async (t) =>
   const events = globalThis.__startEvents;
   assert.deepEqual(events.slice(0, 3), STARTED);
   assert.equal(events.includes("stop"), true);
-  assert.equal(events.at(-1), "resume");
-  assert.equal(events.at(-2), "unregister");
+  assert.equal(events.filter((event) => event === "resume").length, 1);
+  assert.ok(events.indexOf("unregister") < events.indexOf("resume"));
 });
 
 test("Escape during the connect cancels, resumes media and releases the hotkey", async (t) => {
@@ -294,8 +306,9 @@ test("Escape during the connect cancels, resumes media and releases the hotkey",
   });
   const events = globalThis.__startEvents;
   assert.deepEqual(events.slice(0, 3), STARTED);
-  assert.equal(events.includes("unregister"), true);
-  assert.equal(events.at(-1), "resume");
+  assert.ok(events.indexOf("unregister") >= 0);
+  assert.ok(events.indexOf("unregister") < events.indexOf("resume"));
+  assert.equal(events.filter((event) => event === "resume").length, 1);
   assert.equal(events.filter((event) => event === "register").length, 1);
 });
 

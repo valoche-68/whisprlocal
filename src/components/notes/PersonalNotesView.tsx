@@ -1078,7 +1078,8 @@ export default function PersonalNotesView({
           speakerMappings,
           selfLabel,
           t,
-          viewerLabel
+          viewerLabel,
+          { coalesceTurns: true }
         );
         knownPeople = collectKnownPeople(identity, speakerMappings, segments);
       } else {

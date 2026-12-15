@@ -103,6 +103,7 @@ test("exports every Hyprland D-Bus toggle", async () => {
       "PttUp",
       "Toggle",
       "ToggleMeeting",
+      "ToggleReadAloud",
       "ToggleTranslation",
       "ToggleVoiceAgent",
     ]);
@@ -313,7 +314,7 @@ test(
     assert.equal(hyprctl.calls.filter(({ args }) => args[0] === "systeminfo").length, 1);
 
     assert.equal(HyprlandShortcutManager.getHyprlandConfigStatus().path, luaPath);
-    assert.match(fs.readFileSync(luaPath, "utf8"), /pcall\(require, .+openwhispr-binds\.lua/);
+    assert.match(fs.readFileSync(luaPath, "utf8"), /pcall\(dofile, .+openwhispr-binds\.lua/);
     assert.equal(
       (fs.readFileSync(luaPath, "utf8").match(/openwhispr-binds\.lua/g) || []).length,
       1
@@ -519,7 +520,7 @@ test(
     assert.equal(await manager.registerKeybinding("Control+Shift+Enter"), true);
     assert.equal(HyprlandShortcutManager.getHyprlandConfigStatus().path, configPath);
     assert.equal(hyprctl.calls.filter(({ args }) => args[0] === "systeminfo").length, 0);
-    assert.match(fs.readFileSync(configPath, "utf8"), /pcall\(require,/);
+    assert.match(fs.readFileSync(configPath, "utf8"), /pcall\(dofile,/);
     assert.equal(fs.existsSync(path.join(path.dirname(configPath), "openwhispr-binds.lua")), true);
   })
 );
@@ -653,7 +654,7 @@ for (const filename of ["hyprland.lua", "openwhispr-binds.lua"]) {
       assert.equal(manager.persistencePending, false);
       assert.equal(HyprlandShortcutManager.getHyprlandConfigStatus().canWrite, true);
       assert.equal(fs.lstatSync(path.join(configDir, filename)).isSymbolicLink(), true);
-      assert.match(fs.readFileSync(configPath, "utf8"), /pcall\(require,/);
+      assert.match(fs.readFileSync(configPath, "utf8"), /pcall\(dofile,/);
       assert.match(fs.readFileSync(path.join(configDir, "openwhispr-binds.lua"), "utf8"), /F8/);
     })
   );

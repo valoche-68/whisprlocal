@@ -6,6 +6,7 @@
 // allowlist rejected undefined). Pure module, mirrors meetingTranscriptionRouting.
 import { isOrukeetStreaming, isSelfHostedTranscription } from "./selfHostedTranscription.js";
 import { isStreamingOnlySelection } from "./transcriptionRoute.ts";
+import { withHttpsScheme } from "../utils/urlUtils.ts";
 import { registryData as modelRegistryData, subscribeRegistry } from "../models/registryData.js";
 import bundledRegistryData from "../models/modelRegistryData.json" with { type: "json" };
 
@@ -262,7 +263,8 @@ export function buildStreamingSessionOptions({
     options.model = ORUKEET_MODEL;
     if (options.mode !== "byok" && pipelineOptions) options.pipelineOptions = pipelineOptions;
     if (options.mode === "byok") {
-      options.baseUrl = settings.remoteTranscriptionUrl || settings.cloudTranscriptionBaseUrl;
+      const configuredUrl = settings.remoteTranscriptionUrl || settings.cloudTranscriptionBaseUrl;
+      options.baseUrl = configuredUrl ? withHttpsScheme(configuredUrl) : configuredUrl;
       options.transcriptionMode = isSelfHostedTranscription(settings) ? "self-hosted" : undefined;
     }
   }

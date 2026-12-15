@@ -38,7 +38,7 @@ test.beforeEach(() => registered.clear());
 test.after(() => Object.defineProperty(process, "platform", originalPlatform));
 
 for (const platform of ["win32", "linux"]) {
-  test(`modifier-only chords skip globalShortcut on ${platform} and go to the native listener`, async () => {
+  test(`modifier-only and ISO '<' chords skip globalShortcut on ${platform} and go to the native listener`, async () => {
     setPlatform(platform);
     const mgr = new HotkeyManager();
 
@@ -48,6 +48,11 @@ for (const platform of ["win32", "linux"]) {
     assert.deepEqual(mgr.getSlotHotkeys("dictation"), ["Control+Super"]);
     assert.equal(registered.size, 0, "globalShortcut must not be used for a modifier-only chord");
     assert.deepEqual(mgr.getNativeListenerKeys("tap"), ["Control+Super"]);
+
+    const isoResult = await mgr.registerSlot("voiceAgent", "Super+<", noop);
+    assert.equal(isoResult.success, true);
+    assert.equal(registered.size, 0, "globalShortcut must not misbind '<' to US Shift+comma");
+    assert.deepEqual(mgr.getNativeListenerKeys("tap"), ["Control+Super", "Super+<"]);
   });
 }
 
@@ -114,7 +119,7 @@ test("a missing listener binary reports the push-to-talk unavailable message", a
 
   assert.equal(result.success, false);
   // setupShortcuts appends "Try: <suggestions>" to whatever the failure carried.
-  assert.equal(result.error.startsWith("OpenWhispr's key listener isn't available."), true);
+  assert.match(result.error, /^(?:WhisprLocal|OpenWhispr)'s key listener isn't available\./);
 });
 
 // Windows answers through its own probe (windows-key-listener.exe); macOS watches

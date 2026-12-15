@@ -14,8 +14,10 @@ function runStartup({ lockAvailable, hidden }) {
   const app = {
     commandLine: { appendSwitch() {} },
     getPath: () => "/fixture/user-data",
+    setName() {},
     setPath() {},
     setDesktopName() {},
+    on() {},
     requestSingleInstanceLock: () => {
       events.push(["lock"]);
       return lockAvailable;
@@ -27,14 +29,16 @@ function runStartup({ lockAvailable, hidden }) {
     },
   };
   const mocks = {
-    electron: { app },
+    electron: { app, session: {} },
     path,
     http: {},
     tls: { getCACertificates: () => [] },
     dotenv: { config: () => ({}) },
+    "./src/local/networkPolicy.cjs": { install() {} },
     "./src/helpers/xwayland": {
       XWAYLAND_FLAG: "--ozone-platform=x11",
       shouldForceXWayland: () => false,
+      xwaylandLaunchFlags: () => ["--ozone-platform=x11"],
     },
     "./src/helpers/hotkeyRepeatGate": { createHotkeyRepeatGate() {} },
     "./src/helpers/linuxGpuCompositing": { shouldDisableGpuCompositing: () => false },

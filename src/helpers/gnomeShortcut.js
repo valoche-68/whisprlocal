@@ -84,6 +84,7 @@ const ELECTRON_TO_GNOME_KEY_MAP = {
   "[": "bracketleft",
   "]": "bracketright",
   "\\": "backslash",
+  "<": "less",
   plus: "plus",
   "+": "plus",
 };
@@ -111,6 +112,7 @@ const SHIFTED_PUNCTUATION_TO_GNOME_KEY_MAP = {
   "'": "quotedbl",
   ",": "less",
   ".": "greater",
+  "<": "greater",
   "/": "question",
 };
 

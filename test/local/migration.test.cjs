@@ -36,8 +36,15 @@ test("profile migration backs up before importing and excludes sessions and clou
     path.join(source, ".env"),
     "LOCAL_WHISPER_MODEL=turbo\nDICTATION_KEY=Alt+R\nOPENAI_API_KEY=private-provider-key\n"
   );
+  const recordedAt = new Date("2025-01-02T03:04:05Z");
+  const audioFile = path.join("audio", "recording.wav");
+  await fs.mkdir(path.join(source, "audio"));
+  await fs.writeFile(path.join(source, audioFile), "audio fixture");
+  await fs.utimes(path.join(source, audioFile), recordedAt, recordedAt);
   const result = await migrate({ source, target, backupRoot: path.join(temp, "backups") });
   assert.ok(await fs.stat(result.backup));
+  assert.equal((await fs.stat(path.join(result.backup, audioFile))).mtimeMs, +recordedAt);
+  assert.equal((await fs.stat(path.join(target, audioFile))).mtimeMs, +recordedAt);
   assert.equal((await fs.stat(result.backup)).mode & 0o077, 0);
   const prefs = JSON.parse(
     await fs.readFile(path.join(target, "renderer-preferences.json"), "utf8")

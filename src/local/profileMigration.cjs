@@ -247,7 +247,12 @@ async function migrate({
   await fs.mkdir(backupRoot, { recursive: true, mode: 0o700 });
   await fs.chmod(backupRoot, 0o700);
   const backup = path.join(backupRoot, stamp);
-  await fs.cp(source, backup, { recursive: true, verbatimSymlinks: true });
+  // Retention uses file modification time, so preserve it at each migration copy.
+  await fs.cp(source, backup, {
+    recursive: true,
+    verbatimSymlinks: true,
+    preserveTimestamps: true,
+  });
   await fs.chmod(backup, 0o700);
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), "whisprlocal-migration-"));
   await fs.chmod(temp, 0o700);
@@ -282,6 +287,7 @@ async function migrate({
         await fs.cp(path.join(backup, dir), path.join(staged, dir), {
           recursive: true,
           verbatimSymlinks: true,
+          preserveTimestamps: true,
         });
       } catch (e) {
         if (e.code !== "ENOENT") throw e;
@@ -307,6 +313,7 @@ async function migrate({
       await fs.cp(path.join(staged, entry), path.join(target, entry), {
         recursive: true,
         verbatimSymlinks: true,
+        preserveTimestamps: true,
         errorOnExist: true,
         force: false,
       });

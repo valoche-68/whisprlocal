@@ -85,12 +85,13 @@ test("migration preserves private space and colliding account/team folders witho
    CREATE UNIQUE INDEX idx_folders_space_legacy_name ON folders(space_id,name) WHERE deleted_at IS NULL AND account_id IS NULL;
    CREATE UNIQUE INDEX idx_folders_space_account_name ON folders(space_id,account_id,name) WHERE deleted_at IS NULL AND account_id IS NOT NULL;
    INSERT INTO folders VALUES(1,'Notes',11,'account-a',NULL),(2,'Notes',11,'account-b',NULL),(3,'Notes',22,'account-a',NULL),(4,'Notes (imported 2)',11,NULL,NULL);
-   CREATE TABLE notes(id INTEGER PRIMARY KEY,title TEXT,folder_id INTEGER REFERENCES folders(id),space_id INTEGER REFERENCES spaces(id),account_id TEXT);
-   INSERT INTO notes VALUES(1,'First',1,11,'account-a'),(2,'Second',2,11,'account-b'),(3,'Team content',3,22,'account-a');
+   CREATE TABLE notes(id INTEGER PRIMARY KEY,title TEXT,folder_id INTEGER REFERENCES folders(id),space_id INTEGER REFERENCES spaces(id),account_id TEXT,cloud_create_attempted INTEGER NOT NULL DEFAULT 0);
+   INSERT INTO notes VALUES(1,'First',1,11,'account-a',1),(2,'Second',2,11,'account-b',1),(3,'Team content',3,22,'account-a',0);
    CREATE TABLE agent_conversations(id INTEGER PRIMARY KEY,folder_id INTEGER REFERENCES folders(id),space_id INTEGER REFERENCES spaces(id),account_id TEXT);
    INSERT INTO agent_conversations VALUES(1,3,22,'account-a'),(2,NULL,11,'account-a'),(3,NULL,NULL,NULL);
   `);
     scrubDatabase(db);
+    assert.equal(db.prepare("SELECT count(*) AS count FROM notes WHERE cloud_create_attempted != 0").get().count, 0);
     assert.deepEqual(db.prepare("SELECT id,kind FROM spaces").all(), [{ id: 11, kind: "private" }]);
     const folders = db.prepare("SELECT id,name,space_id,account_id FROM folders ORDER BY id").all();
     assert.equal(folders.length, 4);

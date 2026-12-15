@@ -223,6 +223,10 @@ function scrubDatabase(db) {
       ])
         if (cols.includes(col)) db.exec(`UPDATE "${table}" SET "${col}"=NULL`);
       if (cols.includes("is_shared")) db.exec(`UPDATE "${table}" SET is_shared=0`);
+      // Imported rows have no remote identity in WhisprLocal.
+      if (cols.includes("cloud_create_attempted")) {
+        db.exec(`UPDATE "${table}" SET cloud_create_attempted=0`);
+      }
     }
   })();
   db.exec("VACUUM");

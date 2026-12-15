@@ -13942,10 +13942,19 @@ class IPCHandlers {
   }
 
   deleteTranscriptionInternal(id) {
+    const transcription = this.databaseManager.getTranscriptionById(id);
+    if (!transcription || transcription.deleted_at) return { success: false, id };
+    // Keep the scoped entry available for a retry if removing its audio fails.
+    if (!this.audioStorageManager.deleteAudio(id).success) {
+      return {
+        success: false,
+        id,
+        code: "AUDIO_DELETE_FAILED",
+        error: "Could not delete the transcription audio",
+      };
+    }
     const result = this.databaseManager.deleteTranscription(id);
     if (result?.success) {
-      // After the scoped delete, so another account's recording is never touched.
-      this.audioStorageManager.deleteAudio(id);
       setImmediate(() => {
         broadcastToWindows("transcription-deleted", { id });
       });

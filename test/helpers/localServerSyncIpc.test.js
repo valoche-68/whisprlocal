@@ -95,10 +95,12 @@ function anything() {
 }
 
 let target;
+let deleteTranscriptionInternal;
 test.before(() => {
   delete require.cache[handlersModulePath];
   const IPCHandlers = require(handlersModulePath);
   const Ctor = IPCHandlers.default || IPCHandlers;
+  deleteTranscriptionInternal = Ctor.prototype.deleteTranscriptionInternal;
   target = {
     signedIn: false,
     envKeys: [],
@@ -382,4 +384,26 @@ test("a settled cleanup route configures recording prewarm and a managed route c
   await sync({ signedIn: true, cleanupMode: "local", cleanupModel: MODEL });
   await sync({ signedIn: true, cleanupMode: "enterprise", cleanupModel: "managed-model" });
   assert.deepEqual(models, [MODEL, ""]);
+});
+
+test("transcription deletion keeps the scoped entry available when audio removal fails", () => {
+  const calls = [];
+  const receiver = {
+    databaseManager: {
+      getTranscriptionById: (id) => (id === 42 ? { id } : null),
+      deleteTranscription: () => assert.fail("the transcription must remain available for retry"),
+    },
+    audioStorageManager: {
+      deleteAudio: (id) => {
+        calls.push(id);
+        return { success: false };
+      },
+    },
+  };
+  assert.equal(deleteTranscriptionInternal.call(receiver, 43).success, false);
+  assert.deepEqual(calls, []);
+  const result = deleteTranscriptionInternal.call(receiver, 42);
+  assert.equal(result.success, false);
+  assert.equal(result.code, "AUDIO_DELETE_FAILED");
+  assert.deepEqual(calls, [42]);
 });

@@ -463,7 +463,7 @@ class CliBridge {
     const requireSuccess = (result, message) => {
       if (!result?.success) {
         const err = new Error(result?.error || message);
-        err.code = "NOT_FOUND";
+        err.code = result?.code || "NOT_FOUND";
         throw err;
       }
     };

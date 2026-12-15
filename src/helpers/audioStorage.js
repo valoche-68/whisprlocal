@@ -65,14 +65,16 @@ class AudioStorageManager {
     }
   }
 
-  getAudioPath(transcriptionId) {
+  getAudioPath(transcriptionId, { strict = false } = {}) {
     try {
       const files = fs.readdirSync(this.audioDir);
       const match = files.find(
         (f) => f.endsWith(`-${transcriptionId}.webm`) || f === `${transcriptionId}.webm`
       );
       if (match) return path.join(this.audioDir, match);
-    } catch {}
+    } catch (error) {
+      if (strict && error.code !== "ENOENT") throw error;
+    }
     return null;
   }
 
@@ -93,13 +95,14 @@ class AudioStorageManager {
 
   deleteAudio(transcriptionId) {
     try {
-      const filePath = this.getAudioPath(transcriptionId);
+      const filePath = this.getAudioPath(transcriptionId, { strict: true });
       if (filePath) {
         fs.unlinkSync(filePath);
         debugLogger.debug("Audio deleted", { transcriptionId }, "audio-storage");
       }
       return { success: true };
     } catch (error) {
+      if (error.code === "ENOENT") return { success: true };
       debugLogger.error(
         "Failed to delete audio",
         { transcriptionId, error: error.message },

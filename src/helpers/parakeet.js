@@ -376,6 +376,7 @@ class ParakeetManager {
       modelName: model,
       language: options.language,
       signal: options.signal,
+      onProgress: options.onProgress,
     });
     const elapsed = Date.now() - startTime;
 
@@ -821,6 +822,8 @@ class ParakeetManager {
             throw new Error("Wait for the active transcription to finish before deleting this model");
           }
           await this.stopServer();
+        } else if (server?.stoppingPromise) {
+          await server.stoppingPromise.catch(() => {});
         }
         const freedBytes = this._getModelWeightsSize(modelPath);
 

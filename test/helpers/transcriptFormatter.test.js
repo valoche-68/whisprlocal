@@ -548,3 +548,48 @@ for (const [language, youLabel] of [
     });
   });
 }
+
+for (const [createdAt, expected] of [
+  ["2026-08-04T13:02:00+0530", "2026-08-04T07:32:00.000Z"],
+  ["2026-08-04T13:02:00-0700", "2026-08-04T20:02:00.000Z"],
+  ["2026-08-04 13:02:00+0530", "2026-08-04T07:32:00.000Z"],
+  ["2026-08-04 13:02:00-0700", "2026-08-04T20:02:00.000Z"],
+  ["2026-08-04T13:02:00+05:30", "2026-08-04T07:32:00.000Z"],
+  ["2026-08-04 13:02:00", "2026-08-04T13:02:00.000Z"],
+]) {
+  test(`note exports preserve the timezone in ${createdAt}`, () => {
+    const { parseNoteDate } = require("../../src/helpers/transcriptFormatter");
+    const parsed = parseNoteDate(createdAt);
+    assert.equal(parsed.getTime(), Date.parse(expected));
+
+    const date = new Date(expected);
+    const expectedDate =
+      date.toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" }) +
+      " " +
+      date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+    const note = { title: "Meeting", created_at: createdAt };
+    assert.equal(JSON.parse(formatJson(note, [], {})).metadata.date, expectedDate);
+    assert.ok(formatTxt(note, [], {}).includes(expectedDate));
+    assert.ok(formatMd(note, [], {}).includes(expectedDate));
+  });
+}
+
+test("note date parsing retains numeric timestamps and invalid-date fallback", () => {
+  const { parseNoteDate } = require("../../src/helpers/transcriptFormatter");
+  assert.equal(parseNoteDate(1_754_310_000_000).getTime(), 1_754_310_000_000);
+  for (const value of [null, undefined, "", "not a date"]) {
+    assert.ok(Number.isNaN(parseNoteDate(value).getTime()));
+  }
+});
+
+test("negative relative timestamps clamp to zero in markdown and SRT exports", () => {
+  const note = { title: "Early segment", created_at: "2026-08-04T13:02:00.000Z" };
+  const segments = [
+    { speaker: "you", source: "mic", text: "Hello", timestamp: -3.4 },
+    { speaker: "speaker_0", source: "system", text: "Hi there", timestamp: 2.0 },
+  ];
+  const md = formatMd(note, segments, {});
+  const srt = formatSrt(segments, {}, note);
+  assert.ok(md.includes("`00:00:00`"), `expected clamped markdown timestamp, got:\n${md}`);
+  assert.ok(srt.includes("00:00:00,000 -->"), `expected clamped SRT timestamp, got:\n${srt}`);
+});

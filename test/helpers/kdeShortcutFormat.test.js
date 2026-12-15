@@ -24,6 +24,7 @@ test("punctuation accelerators map to Qt key codes", () => {
   assert.equal(KDEShortcutManager.convertToQtKeyCode("Control+/"), QT_CONTROL | QT_KEY_SLASH);
   assert.equal(KDEShortcutManager.convertToQtKeyCode("Control+-"), QT_CONTROL | QT_KEY_MINUS);
   assert.equal(KDEShortcutManager.convertToQtKeyCode("Control+Plus"), QT_CONTROL | QT_KEY_PLUS);
+  assert.equal(KDEShortcutManager.convertToQtKeyCode("Control+<"), QT_CONTROL | 0x3c);
 });
 
 test("unknown keys still return null", () => {

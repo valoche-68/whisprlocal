@@ -712,6 +712,7 @@ class WhisperManager extends EventEmitter {
       signal: options.signal,
       skipDecoderThresholds: options.skipDecoderThresholds === true,
       includeLanguage: options.includeLanguage === true,
+      disableContextCarryover: options.disableContextCarryover === true,
     });
   }
 
@@ -803,6 +804,7 @@ class WhisperManager extends EventEmitter {
       signal: options.signal,
       skipDecoderThresholds: options.skipDecoderThresholds,
       includeLanguage: options.includeLanguage,
+      disableContextCarryover: options.disableContextCarryover,
     });
     const elapsed = Date.now() - startTime;
 

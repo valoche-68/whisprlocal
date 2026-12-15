@@ -16,6 +16,7 @@ const { getSafeTempDir } = require("./safeTempDir");
 const { createAbortError } = require("./abortError");
 const ParakeetWsServer = require("./parakeetWsServer");
 const { splitAtPauses } = require("./parakeetSegmentation");
+const { joinTranscriptSegments } = require("../utils/transcriptJoiner");
 const {
   getModelRuntime,
   getModelType,
@@ -60,6 +61,7 @@ async function mapWithConcurrency(items, limit, fn) {
 class ParakeetServerManager {
   constructor(options) {
     this.wsServer = new ParakeetWsServer(options);
+    this.stopController = new AbortController();
     this.dictionaryProvider = () => [];
     this.hotwordsRefreshTimer = null;
   }
@@ -131,7 +133,7 @@ class ParakeetServerManager {
     );
   }
 
-  async _ensureWav(audioBuffer) {
+  async _ensureWav(audioBuffer, { signal } = {}) {
     if (isPcm16Mono16kWav(audioBuffer)) return { wavBuffer: audioBuffer, filesToCleanup: [] };
     const format = parseWavFormat(audioBuffer);
     if (format) debugLogger.debug("WAV input needs normalization", { format });
@@ -153,14 +155,23 @@ class ParakeetServerManager {
     const inputStats = fs.statSync(tempInputPath);
     debugLogger.debug("Converting audio to WAV", { inputSize: inputStats.size });
 
-    await convertToWav(tempInputPath, tempWavPath, { sampleRate: 16000, channels: 1 });
+    try {
+      await convertToWav(tempInputPath, tempWavPath, { sampleRate: 16000, channels: 1, signal });
+    } catch (error) {
+      this._cleanupFiles([tempInputPath, tempWavPath]);
+      throw error;
+    }
 
     const wavBuffer = fs.readFileSync(tempWavPath);
     return { wavBuffer, filesToCleanup: [tempInputPath, tempWavPath] };
   }
 
+  get stopSignal() {
+    return this.stopController.signal;
+  }
+
   async transcribe(audioBuffer, options = {}) {
-    const stopSignal = this.wsServer.stopSignal;
+    const stopSignal = this.stopSignal;
     const signal = options.signal ? AbortSignal.any([options.signal, stopSignal]) : stopSignal;
     return runLocalModelOperation(
       this,
@@ -177,9 +188,15 @@ class ParakeetServerManager {
 
   async _policyAllowedTranscribe(audioBuffer, options = {}) {
     // Aborting stops scheduling further segments — the in-flight one finishes server-side.
-    const { modelName = "parakeet-tdt-0.6b-v3", language, signal } = options;
+    const { modelName = "parakeet-tdt-0.6b-v3", language, signal, onProgress } = options;
+    let effectiveSignal = signal;
+    if (this.wsServer?.stopSignal) {
+      effectiveSignal = effectiveSignal
+        ? AbortSignal.any([effectiveSignal, this.wsServer.stopSignal])
+        : this.wsServer.stopSignal;
+    }
     const throwIfAborted = () => {
-      if (signal?.aborted) throw createAbortError("Parakeet transcription cancelled");
+      if (effectiveSignal?.aborted) throw createAbortError("Parakeet transcription cancelled");
     };
 
     const modelDir = path.join(this.getModelsDir(), modelName);
@@ -199,7 +216,7 @@ class ParakeetServerManager {
     const releaseTranscription = this.wsServer.reserveTranscription();
     let filesToCleanup = [];
     try {
-      const wav = await this._ensureWav(audioBuffer);
+      const wav = await this._ensureWav(audioBuffer, { signal: effectiveSignal });
       const { wavBuffer } = wav;
       filesToCleanup = wav.filesToCleanup;
       throwIfAborted();
@@ -233,7 +250,9 @@ class ParakeetServerManager {
       const segments = splitAtPauses(samples, { sampleRate: SAMPLE_RATE, maxSegmentSeconds });
 
       if (segments.length === 1) {
-        const result = await this.wsServer.transcribe(samples, SAMPLE_RATE, { signal });
+        const result = await this.wsServer.transcribe(samples, SAMPLE_RATE, {
+          signal: effectiveSignal,
+        });
         if (result.text?.trim()) return result;
         throwIfAborted();
         // The RMS gate above already established audible audio, so an empty
@@ -243,7 +262,9 @@ class ParakeetServerManager {
           rms,
           samplesBytes: samples.length,
         });
-        const retry = await this.wsServer.transcribe(samples, SAMPLE_RATE, { signal });
+        const retry = await this.wsServer.transcribe(samples, SAMPLE_RATE, {
+          signal: effectiveSignal,
+        });
         return { ...retry, elapsed: (result.elapsed || 0) + (retry.elapsed || 0) };
       }
 
@@ -254,10 +275,18 @@ class ParakeetServerManager {
         shortestSegmentSeconds: shortestSegmentBytes / BYTES_PER_SAMPLE / SAMPLE_RATE,
       });
 
+      let completedSegments = 0;
+      onProgress?.({ chunksCompleted: 0, chunksTotal: segments.length });
+
       const decodeSegment = async (segment, segmentIndex) => {
         throwIfAborted();
-        const first = await this.wsServer.transcribe(segment, SAMPLE_RATE, { signal });
-        if (first.text || computeFloat32RMS(segment) < SILENCE_RMS_THRESHOLD) return first;
+        const first = await this.wsServer.transcribe(segment, SAMPLE_RATE, {
+          signal: effectiveSignal,
+        });
+        if (first.text || computeFloat32RMS(segment) < SILENCE_RMS_THRESHOLD) {
+          onProgress?.({ chunksCompleted: ++completedSegments, chunksTotal: segments.length });
+          return first;
+        }
         throwIfAborted();
         // An empty decode of audible audio silently amputates the transcript
         // (#1435: dictation openings dropped); retry once before conceding.
@@ -265,12 +294,15 @@ class ParakeetServerManager {
           segmentIndex,
           segmentDuration: segment.length / BYTES_PER_SAMPLE / SAMPLE_RATE,
         });
-        const retry = await this.wsServer.transcribe(segment, SAMPLE_RATE, { signal });
+        const retry = await this.wsServer.transcribe(segment, SAMPLE_RATE, {
+          signal: effectiveSignal,
+        });
         if (!retry.text) {
           debugLogger.warn("Parakeet segment still empty after retry; transcript truncated", {
             segmentIndex,
           });
         }
+        onProgress?.({ chunksCompleted: ++completedSegments, chunksTotal: segments.length });
         // Only the retry's truncation counts; the discarded attempt's dies with it.
         return {
           ...retry,
@@ -286,10 +318,7 @@ class ParakeetServerManager {
         this.wsServer.maxConcurrentDecodes,
         decodeSegment
       );
-      const text = results
-        .map((result) => result.text)
-        .filter(Boolean)
-        .join(" ");
+      const text = joinTranscriptSegments(results.map((result) => result.text));
       const elapsed = results.reduce((sum, result) => sum + (result.elapsed || 0), 0);
       return results.some((result) => result.truncated)
         ? { text, elapsed, truncated: true }
@@ -342,6 +371,8 @@ class ParakeetServerManager {
   }
 
   async stopServer() {
+    this.stopController.abort(createAbortError("Parakeet server stopped"));
+    this.stopController = new AbortController();
     clearTimeout(this.hotwordsRefreshTimer);
     this.hotwordsRefreshTimer = null;
     await this.wsServer.stop();

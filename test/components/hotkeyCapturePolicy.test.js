@@ -32,3 +32,30 @@ test("capture focus is restored only when no control owns page focus", async () 
   assert.equal(shouldRestoreCaptureFocus(body, body), true);
   assert.equal(shouldRestoreCaptureFocus(button, body), false);
 });
+
+test("heldModifiersAfterKeyDown preserves previously held modifiers across X11/XWayland keydowns", async () => {
+  const { heldModifiersAfterKeyDown } = await load();
+
+  const first = heldModifiersAfterKeyDown({
+    key: "Super",
+    code: "MetaLeft",
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    shiftKey: false,
+  });
+  assert.deepEqual(first, { ctrl: false, meta: true, alt: false, shift: false });
+
+  const second = heldModifiersAfterKeyDown(
+    {
+      key: "<",
+      code: "IntlBackslash",
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+    },
+    first
+  );
+  assert.deepEqual(second, { ctrl: false, meta: true, alt: false, shift: false });
+});

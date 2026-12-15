@@ -35,6 +35,7 @@ import {
   inheritsFallbackEndpoint,
 } from "../helpers/reasoningRouting";
 import { findStaleLocalModelKeys } from "../helpers/localModelSelections";
+import { CHROMIUM_ALIAS_DEVICE_IDS } from "../helpers/micDeviceSelection";
 import { isImportedLocalModelId } from "../models/importedLocalModel";
 import {
   publishConfiguredLocalEndpoints,
@@ -501,17 +502,21 @@ export type HotkeyRegistrationResult = { success: boolean; message?: string };
 
 function migrateMicrophoneSelectionMode() {
   if (!isBrowser) return;
-  const current = localStorage.getItem("microphoneSelectionMode");
-  if (current === "system" || current === "built-in" || current === "specific") return;
-
   const selectedDeviceId = localStorage.getItem("selectedMicDeviceId") || "";
+  const hasSpecificDevice =
+    Boolean(selectedDeviceId) && !CHROMIUM_ALIAS_DEVICE_IDS.has(selectedDeviceId);
+  const current = localStorage.getItem("microphoneSelectionMode");
+  if (current === "system" || current === "built-in") return;
+  if (current === "specific") {
+    if (!hasSpecificDevice) {
+      localStorage.setItem("microphoneSelectionMode", "system");
+    }
+    return;
+  }
+
   const legacyBuiltIn = localStorage.getItem("preferBuiltInMic");
   const mode: MicrophoneSelectionMode =
-    legacyBuiltIn === "true"
-      ? "built-in"
-      : selectedDeviceId && selectedDeviceId !== "default"
-        ? "specific"
-        : "system";
+    legacyBuiltIn === "true" ? "built-in" : hasSpecificDevice ? "specific" : "system";
   localStorage.setItem("microphoneSelectionMode", mode);
 }
 
@@ -3370,13 +3375,17 @@ export const selectResolvedLLMConfig = (
   const parent = def.fallbackScope
     ? selectResolvedLLMConfig(state, def.fallbackScope as InferenceScope)
     : undefined;
-  // A local scope runs only local models. A parent moved to another mode can still
-  // hold one (a mode switch keeps the model), and a scope inheriting it keeps working.
+  // A local scope runs only local models, and a non-cleanup scope never borrows a
+  // transcript-only cleanup fine-tune. A parent moved to another mode can still hold a
+  // general local model (a mode switch keeps the model), so an inheriting scope keeps working.
   const fallback =
-    mode === "local" &&
-    parent?.mode !== "local" &&
-    !localLlmModelIds.has(parent?.model ?? "") &&
-    !isImportedLocalModelId(parent?.model ?? "")
+    (mode === "local" &&
+      parent?.mode !== "local" &&
+      !localLlmModelIds.has(parent?.model ?? "") &&
+      !isImportedLocalModelId(parent?.model ?? "")) ||
+    (scope !== "dictationCleanup" &&
+      ((parent?.model ?? "").startsWith("openwhispr-text-edit-") ||
+        (parent?.model ?? "").startsWith("openwhispr-cleanup-")))
       ? undefined
       : parent;
 

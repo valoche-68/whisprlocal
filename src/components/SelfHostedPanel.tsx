@@ -8,6 +8,7 @@ import { useCredentialDraft } from "../hooks/useCredentialDraft";
 import { useFocusHold } from "../hooks/useFocusHold";
 import { useTypingPause } from "../hooks/useTypingPause";
 import type { SelfHostedSttHeader } from "../stores/settingsStore";
+import { withHttpsScheme } from "../utils/urlUtils";
 import { Button } from "./ui/button";
 import { ConnectionCheckAnnouncer } from "./ui/ConnectionCheckAnnouncer";
 import { ProviderCheckField } from "./ui/ProviderCheckField";
@@ -109,7 +110,13 @@ export default function SelfHostedPanel({
           value={url}
           onChange={(e) => onUrlChange(e.target.value)}
           onFocus={urlHold.onFocus}
-          onBlur={urlHold.onBlur}
+          onBlur={(event) => {
+            urlHold.onBlur(event);
+            const committed = withHttpsScheme(url);
+            if (committed && committed !== url) {
+              onUrlChange(committed);
+            }
+          }}
           placeholder={placeholderUrl}
           autoComplete="off"
           spellCheck={false}

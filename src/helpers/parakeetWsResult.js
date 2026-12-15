@@ -1,3 +1,5 @@
+const { joinTranscriptSegments } = require("../utils/transcriptJoiner");
+
 function parseOfflineMessage(message) {
   const text = String(message || "").trim();
   try {
@@ -17,10 +19,11 @@ function createOnlineAccumulator() {
   let fallbackKey = 0;
 
   const text = () => {
-    const finalizedText = Array.from(finalizedSegments.values()).join(" ");
-    return finalizedText && partialText
-      ? `${finalizedText} ${partialText}`
-      : finalizedText || partialText;
+    // Chinese segments arrive short, so each boundary is joined the way the
+    // script needs instead of always with a space (#3196).
+    const finalizedText = joinTranscriptSegments(Array.from(finalizedSegments.values()));
+    if (!finalizedText || !partialText) return finalizedText || partialText;
+    return joinTranscriptSegments([finalizedText, partialText]);
   };
 
   return {

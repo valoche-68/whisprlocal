@@ -70,6 +70,14 @@ export function withHttpsScheme(url: string): string {
   // Keep explicit non-port schemes (file:/..., javascript:..., mailto:...) intact
   // so downstream http/https protocol gates reject them instead of treating the scheme as a host.
   if (/^[a-z][a-z0-9+.-]*:(?!\d+(?:[/?#]|$))/i.test(trimmed)) return trimmed;
+  const authority = trimmed.split(/[/?#]/, 1)[0];
+  if (
+    !authority.includes(".") &&
+    !authority.includes(":") &&
+    authority.toLowerCase() !== "localhost"
+  ) {
+    return trimmed;
+  }
   return `https://${trimmed}`;
 }
 
@@ -97,8 +105,11 @@ const AZURE_HOST_SUFFIXES = [
 export const DEFAULT_AZURE_TRANSCRIPTION_API_VERSION = "2025-03-01-preview";
 
 export function isAzureOpenAIEndpoint(url: string): boolean {
+  if (!url) return false;
   try {
-    const host = new URL(url).hostname.toLowerCase();
+    const parsed = new URL(withHttpsScheme(url));
+    if (parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase();
     return AZURE_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix));
   } catch {
     return false;
@@ -117,8 +128,10 @@ export function buildAzureTranscriptionUrl(
   deployment: string,
   apiVersion?: string
 ): string | null {
+  if (!base) return null;
   try {
-    const parsed = new URL(base);
+    const parsed = new URL(withHttpsScheme(base));
+    if (parsed.protocol !== "https:") return null;
     const path = parsed.pathname.replace(/\/+$/, "");
 
     if (/\/audio\/(transcriptions|translations)$/i.test(path)) {
@@ -154,7 +167,9 @@ export function buildManagedAzureTranscriptionUrl(
 ): string | null {
   let origin: string;
   try {
-    origin = new URL(endpoint).origin;
+    const parsed = new URL(endpoint);
+    if (parsed.protocol !== "https:") return null;
+    origin = parsed.origin;
   } catch {
     return null;
   }

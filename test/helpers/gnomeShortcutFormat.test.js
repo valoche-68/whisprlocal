@@ -80,6 +80,9 @@ test("lone right-side modifiers have no portal trigger", () => {
   assert.equal(GnomeShortcutManager.convertToPortalFormat("RightSuper"), "");
   assert.equal(GnomeShortcutManager.convertToPortalFormat("Control+Shift+K"), "CTRL+SHIFT+k");
   assert.equal(GnomeShortcutManager.convertToPortalFormat("F8"), "F8");
+  assert.equal(GnomeShortcutManager.convertToGnomeFormat("Super+<"), "<Super>less");
+  assert.equal(GnomeShortcutManager.convertToGnomeFormat("Shift+<"), "greater");
+  assert.equal(GnomeShortcutManager.convertToPortalFormat("Super+<"), "LOGO+less");
 });
 
 test("failed portal registration restores the working GNOME tap binding", async () => {

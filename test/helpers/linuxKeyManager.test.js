@@ -421,4 +421,5 @@ test("checkAvailability refuses unrecognized hotkeys synchronously when all inpu
   });
   assert.deepEqual(manager.checkAvailability("RightControl+Up"), { available: true });
   assert.deepEqual(manager.checkAvailability("Control+Up"), { available: true });
+  assert.deepEqual(manager.checkAvailability("Super+<"), { available: true });
 });

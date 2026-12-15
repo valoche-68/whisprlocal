@@ -179,10 +179,11 @@
       "libsecret-1-0",
       "libasound2",
       "libgbm1",
-      "ydotool",
       "libpipewire-0.3-0"
     ],
     "fpm": [
+      "--deb-recommends",
+      "ydotool",
       "--deb-recommends",
       "ydotoold",
       "--deb-suggests",

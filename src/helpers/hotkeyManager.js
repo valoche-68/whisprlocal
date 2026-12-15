@@ -79,6 +79,10 @@ function isMouseButtonHotkey(hotkey) {
   return /^MouseButton[45]$/i.test(hotkey || "");
 }
 
+function isIntlBackslashHotkey(hotkey) {
+  return hotkey === "<" || (typeof hotkey === "string" && hotkey.endsWith("+<"));
+}
+
 // macOS only reports a release for keys the native listener watches (Globe,
 // right-side modifiers, mouse buttons) and for modifier chords. A lone regular
 // key goes through globalShortcut, which autorepeats and never reports release.
@@ -641,7 +645,15 @@ class HotkeyManager extends EventEmitter {
       for (const hotkey of slot.hotkeys ?? []) {
         if (!hotkey || isGlobeLikeHotkey(hotkey) || isMouseButtonHotkey(hotkey)) continue;
         const pushToTalk = slotName === "dictation" && activationMode === "push";
-        if (pushToTalk || isModifierOnlyHotkey(hotkey) || isRightSideModifier(hotkey)) {
+        const usesNativeIntlBackslash =
+          (process.platform === "win32" || process.platform === "linux") &&
+          isIntlBackslashHotkey(hotkey);
+        if (
+          pushToTalk ||
+          isModifierOnlyHotkey(hotkey) ||
+          isRightSideModifier(hotkey) ||
+          usesNativeIntlBackslash
+        ) {
           keys.push(hotkey);
         }
       }
@@ -918,16 +930,16 @@ class HotkeyManager extends EventEmitter {
         return { success: true, hotkey, accelerator: null };
       }
 
-      // Both Windows and Linux watch modifier-only chords with a low-level
-      // listener; Electron cannot build an accelerator without a regular key,
-      // so registering one would fail and reject an otherwise valid hotkey.
+      // Both Windows and Linux watch modifier-only and ISO '<' (VK_OEM_102 /
+      // KEY_102ND) chords with a low-level listener; Electron's globalShortcut
+      // rejects modifier-only chords and misbinds '<' to US ANSI Shift+comma.
       if (
-        isModifierOnlyHotkey(hotkey) &&
+        (isModifierOnlyHotkey(hotkey) || isIntlBackslashHotkey(hotkey)) &&
         (process.platform === "win32" || process.platform === "linux")
       ) {
         const unavailable = this._nativeListenerUnavailable(hotkey);
         if (unavailable) return unavailable;
-        debugLogger.log(`[HotkeyManager] Modifier-only "${hotkey}" set - using native listener`);
+        debugLogger.log(`[HotkeyManager] Native-listener hotkey "${hotkey}" set`);
         return { success: true, hotkey, accelerator: null };
       }
 
@@ -1982,3 +1994,4 @@ module.exports.isGlobeLikeHotkey = isGlobeLikeHotkey;
 module.exports.isModifierOnlyHotkey = isModifierOnlyHotkey;
 module.exports.isRightSideModifier = isRightSideModifier;
 module.exports.isMouseButtonHotkey = isMouseButtonHotkey;
+module.exports.isIntlBackslashHotkey = isIntlBackslashHotkey;

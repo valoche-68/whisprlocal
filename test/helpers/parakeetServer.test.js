@@ -473,3 +473,50 @@ test("stopping during audio conversion cancels the pending transcription before 
   await cancelled;
   assert.equal(starts, 0);
 });
+
+test("multi-segment transcription reports per-segment progress once per logical segment", async () => {
+  const fake = fakeWsServer([{ text: "" }, { text: "one" }, { text: "two" }, { text: "three" }]);
+  const manager = managerWith(fake);
+  const progress = [];
+
+  const result = await manager.transcribe(wavFromSeconds([{ seconds: 31 }]), {
+    onProgress: (p) => progress.push(p),
+  });
+
+  assert.equal(result.text, "one two three");
+  assert.deepEqual(progress, [
+    { chunksCompleted: 0, chunksTotal: 3 },
+    { chunksCompleted: 1, chunksTotal: 3 },
+    { chunksCompleted: 2, chunksTotal: 3 },
+    { chunksCompleted: 3, chunksTotal: 3 },
+  ]);
+});
+
+test("transcribe forwards its abort signal into _ensureWav", async () => {
+  const fake = fakeWsServer([{ text: "ok" }]);
+  const manager = managerWith(fake);
+  const controller = new AbortController();
+  let seenSignal = null;
+  manager._ensureWav = async (_buf, opts) => {
+    seenSignal = opts?.signal;
+    return { wavBuffer: wavFromSeconds([{ seconds: 2 }]), filesToCleanup: [] };
+  };
+
+  await manager.transcribe(Buffer.from("mp3-bytes"), { signal: controller.signal });
+  assert.ok(seenSignal);
+  assert.equal(seenSignal.aborted, false);
+  controller.abort();
+  assert.equal(seenSignal.aborted, true);
+});
+
+test("stopServer aborts manager stopSignal independently of wsServer and resets it", async () => {
+  const fake = fakeWsServer([{ text: "ok" }]);
+  fake.stop = async () => {};
+  const manager = managerWith(fake);
+  const before = manager.stopSignal;
+  assert.equal(before.aborted, false);
+  await manager.stopServer();
+  assert.equal(before.aborted, true);
+  assert.equal(manager.stopSignal.aborted, false);
+  assert.notEqual(manager.stopSignal, before);
+});

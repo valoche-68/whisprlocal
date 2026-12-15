@@ -43,15 +43,15 @@ import {
 } from "./shared";
 import { describeProviderError } from "../../utils/describeProviderError";
 import {
-  getAllReasoningModels,
   getParakeetModelInfo,
   isSherpaLocalProvider,
   enterpriseProviderName,
 } from "../../models/ModelRegistry";
 import {
   useSettingsStore,
-  selectIsCloudCleanupMode,
+  selectIsCloudNoteFormattingMode,
   selectPolicyEffectiveSettings,
+  selectResolvedNoteFormatting,
   selectResolvedUploadTranscription,
   getSettings,
 } from "../../stores/settingsStore";
@@ -250,19 +250,28 @@ export default function UploadAudioView({ onNoteCreated, onOpenSettings }: Uploa
   const uploadRestrictionDescription = uploadFeatureAllowed ? undefined : uploadRestrictionId;
 
   const preferredLanguage = useSettingsStore((s) => s.preferredLanguage);
-  const isCloudCleanup = useSettingsStore((settings) =>
-    selectIsCloudCleanupMode(selectPolicyEffectiveSettings(settings, policyState))
+  const enterpriseSetupMode = useSettingsStore((s) => s.enterpriseSetupMode);
+  const managedNoteFormatting = useManagedScopeResolution("noteFormatting", enterpriseSetupMode);
+  const noteFormatting = useSettingsStore(
+    useShallow((settings) => {
+      const effectiveSettings = selectPolicyEffectiveSettings(settings, policyState);
+      return {
+        isCloudMode:
+          managedNoteFormatting.kind === "manual" &&
+          selectIsCloudNoteFormattingMode(effectiveSettings),
+        modelId:
+          managedNoteFormatting.kind === "managed"
+            ? managedNoteFormatting.model
+            : selectResolvedNoteFormatting(effectiveSettings).model,
+      };
+    })
   );
-  const effectiveCleanupModel = useSettingsStore((settings) => {
-    const effectiveSettings = selectPolicyEffectiveSettings(settings, policyState);
-    return selectIsCloudCleanupMode(effectiveSettings) ? "" : effectiveSettings.cleanupModel;
-  });
-  const useCleanupModel = useSettingsStore((s) => s.useCleanupModel);
   const enterpriseTranscriptionSetupMode = useSettingsStore(
     (s) => s.enterpriseTranscriptionSetupMode
   );
   const managed = useManagedScopeResolution("transcription", enterpriseTranscriptionSetupMode);
   const managedActive = managed.kind === "managed";
+  const uploadInPieces = useLocalWhisper;
 
   const isSelfHosted = transcriptionMode === "self-hosted" && !useLocalWhisper;
 
@@ -391,12 +400,11 @@ export default function UploadAudioView({ onNoteCreated, onOpenSettings }: Uploa
     remoteTranscriptionModel,
   });
 
-  const generateTitle = async (text: string): Promise<string> => {
-    if (!useCleanupModel) return "";
+  const generateTitle = async (text: string, requestId?: string): Promise<string> => {
     if (!getSettings().autoGenerateNoteTitle) return "";
-    const model = isCloudCleanup ? "" : effectiveCleanupModel || getAllReasoningModels()[0]?.value;
-    if (!model && !isCloudCleanup) return "";
-    return generateNoteTitle(text, model);
+    const model = noteFormatting.isCloudMode ? "" : noteFormatting.modelId;
+    if (!model && !noteFormatting.isCloudMode) return "";
+    return generateNoteTitle(text, model, requestId ? { requestId } : undefined);
   };
 
   const handleBrowse = async () => {
@@ -542,9 +550,9 @@ export default function UploadAudioView({ onNoteCreated, onOpenSettings }: Uploa
     setChunkProgress(null);
     setDiarizationWarning(false);
 
-    // Managed and OpenRouter uploads go out in pieces, and a single piece reports
+    // Managed and local uploads go out in pieces, and a single piece reports
     // nothing until it is done, so the simulated bar covers it.
-    const useChunkProgress = managedActive;
+    const useChunkProgress = managedActive || uploadInPieces;
 
     if (useChunkProgress) {
       progressCleanupRef.current =
@@ -599,7 +607,7 @@ export default function UploadAudioView({ onNoteCreated, onOpenSettings }: Uploa
         );
         setDiarizationWarning(!!res.diarizationWarning);
 
-        const aiTitle = await generateTitle(res.text);
+        const aiTitle = await generateTitle(res.text, requestId);
         if (runId !== runIdRef.current) return;
         const title = aiTitle || uploadTitleFallback(res.text, currentFile.name);
 

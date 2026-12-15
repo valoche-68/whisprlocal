@@ -100,12 +100,24 @@ test("electron-builder.json preserves default Debian runtime depends, AppArmor p
       `deb.depends is missing default Electron runtime dependency: ${dep}`
     );
   }
-  for (const extraDep of ["libasound2", "libgbm1", "ydotool", "libpipewire-0.3-0"]) {
+  for (const extraDep of ["libasound2", "libgbm1", "libpipewire-0.3-0"]) {
     assert.ok(
       config.deb.depends.includes(extraDep),
       `deb.depends is missing Linux dependency: ${extraDep}`
     );
   }
+  assert.equal(
+    config.deb.depends.includes("ydotool"),
+    false,
+    "ydotool must be in deb Recommends rather than hard Depends for Debian 13 compatibility"
+  );
+  const fpm = Array.isArray(config.deb?.fpm) ? config.deb.fpm : [];
+  const recommended = [];
+  for (let i = 0; i < fpm.length - 1; i += 1) {
+    if (fpm[i] === "--deb-recommends") recommended.push(fpm[i + 1]);
+  }
+  assert.ok(recommended.includes("ydotool"), "deb.fpm must recommend ydotool");
+  assert.ok(recommended.includes("ydotoold"), "deb.fpm must recommend ydotoold");
 
   assert.equal(config.deb.appArmorProfile, "resources/linux/apparmor-profile.tpl");
   const template = fs.readFileSync(APPARMOR_TEMPLATE_PATH, "utf8");

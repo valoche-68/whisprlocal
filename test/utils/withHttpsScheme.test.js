@@ -16,6 +16,7 @@ test("a scheme-less endpoint is read as https, as the connection test does", asy
     "javascript:alert(1)",
     "mailto:user@example.com",
     "//evil.example.org",
+    "not-a-host",
   ]) {
     assert.equal(withHttpsScheme(unsafe), unsafe, unsafe);
   }

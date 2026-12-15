@@ -241,7 +241,8 @@ export function processBatchQueue(
       const requestId = crypto.randomUUID();
       activeUploadRequestId = requestId;
       let cleanupTranscriptionProgress: (() => void) | undefined;
-      if (isManagedTranscriptionActive()) {
+      // Managed and local Sherpa uploads report each piece as it finishes.
+      if (isManagedTranscriptionActive() || transcription.useLocalWhisper) {
         cleanupTranscriptionProgress = window.electronAPI.onUploadTranscriptionProgress?.(
           ({ chunksCompleted, chunksTotal }) => {
             if (chunksTotal > 0)

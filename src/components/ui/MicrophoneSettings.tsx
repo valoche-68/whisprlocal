@@ -1,11 +1,14 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { SettingsRow } from "./SettingsSection";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./select";
 import { Button } from "./button";
 import { RefreshCw, Mic } from "../icons";
 import { isBuiltInMicrophone } from "../../utils/audioDeviceUtils";
-import { resolveSystemDefaultMicDevice } from "../../helpers/microphoneSelection";
+import {
+  CHROMIUM_ALIAS_DEVICE_IDS,
+  resolveSystemDefaultMicDevice,
+} from "../../helpers/microphoneSelection";
 import { resolveMicDeviceSelection } from "../../helpers/micDeviceSelection";
 import { MIC_WARM_HOLD_CHOICES } from "../../stores/settingsStore";
 
@@ -40,20 +43,43 @@ export const MicrophoneSettings: React.FC<MicrophoneSettingsProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [systemDefaultLabel, setSystemDefaultLabel] = useState("");
+  const loadRequest = useRef(0);
+  const selectionRef = useRef({
+    selectedMicDeviceId,
+    selectedMicDeviceLabel,
+    onDeviceSelect,
+  });
+  selectionRef.current = {
+    selectedMicDeviceId,
+    selectedMicDeviceLabel,
+    onDeviceSelect,
+  };
 
   const loadDevices = useCallback(async () => {
+    const request = ++loadRequest.current;
     setIsLoading(true);
     setError(null);
 
     try {
       // Acquiring the mic just to read labels interrupts other audio (pauses
-      // music on macOS), so only do it when labels are missing (no permission yet).
+      // music on macOS), so only do it when labels or real device IDs are missing.
       let allDevices = await navigator.mediaDevices.enumerateDevices();
-      const hasLabels = allDevices.some((d) => d.kind === "audioinput" && d.label);
-      if (!hasLabels) {
+      if (request !== loadRequest.current) return;
+      const hasLabeledDevice = allDevices.some(
+        (d) => d.kind === "audioinput" && Boolean(d.deviceId) && Boolean(d.label)
+      );
+      if (!hasLabeledDevice) {
+        const access = await window.electronAPI?.requestMicrophoneAccess?.();
+        if (request !== loadRequest.current) return;
+        if (access?.granted === false) {
+          setError(t("microphoneSettings.errors.unableToAccess"));
+          return;
+        }
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         stream.getTracks().forEach((track) => track.stop());
+        if (request !== loadRequest.current) return;
         allDevices = await navigator.mediaDevices.enumerateDevices();
+        if (request !== loadRequest.current) return;
       }
 
       const audioInputs = allDevices
@@ -66,26 +92,30 @@ export const MicrophoneSettings: React.FC<MicrophoneSettingsProps> = ({
         }));
 
       setDevices(audioInputs);
-      const resolvedSelection = resolveMicDeviceSelection(
-        audioInputs,
-        selectedMicDeviceId,
-        selectedMicDeviceLabel
-      );
-      if (
-        resolvedSelection.device &&
-        (resolvedSelection.status === "remapped" || !selectedMicDeviceLabel)
-      ) {
-        onDeviceSelect(resolvedSelection.device.deviceId, resolvedSelection.device.label);
-      }
       const nativeDefault = await window.electronAPI?.getSystemDefaultMicrophone?.();
+      if (request !== loadRequest.current) return;
       const resolvedDefault = resolveSystemDefaultMicDevice(audioInputs, nativeDefault);
       setSystemDefaultLabel(nativeDefault?.name || resolvedDefault.device?.label || "");
+      const {
+        selectedMicDeviceId: currentId,
+        selectedMicDeviceLabel: currentLabel,
+        onDeviceSelect: selectDevice,
+      } = selectionRef.current;
+      const resolvedSelection = resolveMicDeviceSelection(audioInputs, currentId, currentLabel);
+      if (
+        resolvedSelection.device &&
+        resolvedSelection.device.deviceId &&
+        !CHROMIUM_ALIAS_DEVICE_IDS.has(resolvedSelection.device.deviceId) &&
+        (resolvedSelection.status === "remapped" || !currentLabel)
+      ) {
+        selectDevice(resolvedSelection.device.deviceId, resolvedSelection.device.label);
+      }
     } catch {
-      setError(t("microphoneSettings.errors.unableToAccess"));
+      if (request === loadRequest.current) setError(t("microphoneSettings.errors.unableToAccess"));
     } finally {
-      setIsLoading(false);
+      if (request === loadRequest.current) setIsLoading(false);
     }
-  }, [onDeviceSelect, selectedMicDeviceId, selectedMicDeviceLabel, t]);
+  }, [t]);
 
   useEffect(() => {
     loadDevices();
@@ -98,14 +128,29 @@ export const MicrophoneSettings: React.FC<MicrophoneSettingsProps> = ({
     };
   }, [loadDevices]);
 
-  const builtInDevice = devices.find((d) => d.isBuiltIn);
-  const selectedDevice = devices.find((d) => d.deviceId === selectedMicDeviceId);
+  const selectableDevices = devices.filter(
+    (device) => Boolean(device.deviceId) && !CHROMIUM_ALIAS_DEVICE_IDS.has(device.deviceId)
+  );
+  const builtInDevice = selectableDevices.find((d) => d.isBuiltIn);
+  const hasValidSpecificId =
+    Boolean(selectedMicDeviceId) && !CHROMIUM_ALIAS_DEVICE_IDS.has(selectedMicDeviceId);
+  const selectedDevice = hasValidSpecificId
+    ? selectableDevices.find((d) => d.deviceId === selectedMicDeviceId)
+    : undefined;
+
+  useEffect(() => {
+    if (microphoneSelectionMode === "specific" && !hasValidSpecificId) {
+      onSelectionModeChange("system");
+    }
+  }, [microphoneSelectionMode, hasValidSpecificId, onSelectionModeChange]);
+
   const selectorValue =
-    microphoneSelectionMode === "system"
+    microphoneSelectionMode === "system" ||
+    (microphoneSelectionMode === "specific" && !hasValidSpecificId)
       ? "__system__"
       : microphoneSelectionMode === "built-in"
         ? "__built-in__"
-        : selectedMicDeviceId || "__specific__";
+        : selectedMicDeviceId;
 
   return (
     <div className="space-y-4">
@@ -139,7 +184,7 @@ export const MicrophoneSettings: React.FC<MicrophoneSettingsProps> = ({
                 onSelectionModeChange("built-in");
                 return;
               }
-              const device = devices.find((candidate) => candidate.deviceId === value);
+              const device = selectableDevices.find((candidate) => candidate.deviceId === value);
               if (!device) return;
               onDeviceSelect(value, device.label);
               onSelectionModeChange("specific");
@@ -147,11 +192,14 @@ export const MicrophoneSettings: React.FC<MicrophoneSettingsProps> = ({
           >
             <SelectTrigger className="w-full">
               <SelectValue placeholder={t("microphoneSettings.selectPlaceholder")}>
-                {microphoneSelectionMode === "system"
+                {microphoneSelectionMode === "system" ||
+                (microphoneSelectionMode === "specific" && !hasValidSpecificId)
                   ? `${t("microphoneSettings.systemDefault")}${systemDefaultLabel ? ` — ${systemDefaultLabel}` : ""}`
                   : microphoneSelectionMode === "built-in"
                     ? t("microphoneSettings.preferBuiltIn.label")
-                    : selectedDevice?.label || t("microphoneSettings.unknownDevice")}
+                    : selectedDevice?.label ||
+                      selectedMicDeviceLabel ||
+                      t("microphoneSettings.unknownDevice")}
               </SelectValue>
             </SelectTrigger>
             <SelectContent>
@@ -159,18 +207,16 @@ export const MicrophoneSettings: React.FC<MicrophoneSettingsProps> = ({
               <SelectItem value="__built-in__">
                 {t("microphoneSettings.preferBuiltIn.label")}
               </SelectItem>
-              {devices
-                .filter((device) => device.deviceId !== "default")
-                .map((device) => (
-                  <SelectItem key={device.deviceId} value={device.deviceId}>
-                    {device.label}
-                    {device.isBuiltIn && (
-                      <span className="ml-2 text-xs text-muted-foreground">
-                        {t("microphoneSettings.builtIn")}
-                      </span>
-                    )}
-                  </SelectItem>
-                ))}
+              {selectableDevices.map((device) => (
+                <SelectItem key={device.deviceId} value={device.deviceId}>
+                  {device.label}
+                  {device.isBuiltIn && (
+                    <span className="ml-2 text-xs text-muted-foreground">
+                      {t("microphoneSettings.builtIn")}
+                    </span>
+                  )}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         )}

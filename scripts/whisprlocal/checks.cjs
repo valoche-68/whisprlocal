@@ -3,6 +3,9 @@ const { spawnSync } = require("node:child_process");
 const preflightChecks = [
   ["scripts/sync-model-registry.mjs", "--check"],
   ["scripts/check-i18n.js", "--local-edition"],
+  // After npm ci --ignore-scripts, the first Electron import fetches the binary.
+  // Resolve it once before parallel test workers race to install the same files.
+  ["-e", 'require("electron")'],
 ];
 for (const args of preflightChecks) {
   const result = spawnSync(process.execPath, args, { stdio: "inherit" });

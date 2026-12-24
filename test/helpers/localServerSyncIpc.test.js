@@ -325,6 +325,8 @@ test("retry sends audio only to a configured self-hosted server with the stored 
   assert.equal(options.redirect, "error");
   assert.equal(options.body.get("model"), "whisper");
   assert.equal(await options.body.get("file").text(), "test audio");
+  // Let the deferred transcription update use this test's account before teardown.
+  await new Promise((resolve) => setImmediate(resolve));
 });
 
 test("file import ignores stale provider settings and sends audio only to the configured server", async (t) => {
@@ -406,4 +408,75 @@ test("transcription deletion keeps the scoped entry available when audio removal
   assert.equal(result.success, false);
   assert.equal(result.code, "AUDIO_DELETE_FAILED");
   assert.deepEqual(calls, [42]);
+});
+
+test("clearing or expiring history refreshes statistics and preserves failed rows", async (t) => {
+  const events = [];
+  t.mock.method(electronStub.BrowserWindow, "getAllWindows", () => [
+    { isDestroyed: () => false, webContents: { send: (...args) => events.push(args) } },
+  ]);
+  t.after(() => {
+    delete target.databaseManager;
+    delete target.audioStorageManager;
+  });
+  const remove = (ids) => {
+    assert.deepEqual(ids, [1, 2]);
+    return { deleted: 1, failedIds: ["2"] };
+  };
+  target.audioStorageManager = { deleteAudioForTranscriptions: remove };
+  target.databaseManager = {
+    clearTranscriptions: (clearAudio) => {
+      assert.deepEqual(clearAudio([1, 2]).failedIds, ["2"]);
+      return { ids: [1], cleared: 1, success: false };
+    },
+    deleteTranscriptionsExpiredBefore: (days, clearAudio) => {
+      assert.equal(days, 7);
+      assert.deepEqual(clearAudio([1, 2]).failedIds, ["2"]);
+      return { ids: [1], analyticsPurged: 1 };
+    },
+  };
+  const expected = [
+    ["transcription-deleted", { id: 1 }],
+    ["analytics-changed", undefined],
+  ];
+  const result = await handlers.get("db-clear-transcriptions")({});
+  assert.equal(result.success, false);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, expected);
+  events.length = 0;
+  const IPCHandlers = require(handlersModulePath);
+  (IPCHandlers.default || IPCHandlers).prototype._runRetentionCleanup.call({
+    ...target,
+    _retentionSettings: { transcriptRetentionDays: 7, audioRetentionDays: 0 },
+  });
+  assert.deepEqual(events, expected);
+});
+
+test("audio IPC preserves failed flags, ignores late saves and returns exactly the recording", async (t) => {
+  t.after(() => {
+    delete target.databaseManager;
+    delete target.audioStorageManager;
+  });
+  let cleared;
+  target.databaseManager = {
+    getOtherAccountTranscriptionIds: () => [8],
+    getTranscriptionIdsWithAudio: () => [1, 2],
+    clearAudioFlags: (ids) => {
+      cleared = ids;
+    },
+    getTranscriptionById: (id) => (id === 1 ? { id } : null),
+  };
+  target.audioStorageManager = {
+    deleteAllAudio: ({ exceptTranscriptionIds }) => {
+      assert.deepEqual(exceptTranscriptionIds, [8]);
+      return { deleted: 1, failedIds: ["2"] };
+    },
+    getAudioBuffer: () => Buffer.from("abcde").subarray(1, 4),
+    saveAudio: () => assert.fail("a late save would orphan the recording"),
+  };
+  assert.deepEqual(await handlers.get("delete-all-audio")(), { deleted: 1, failed: 1 });
+  assert.deepEqual(cleared, [1]);
+  const data = await handlers.get("get-audio-buffer")({}, 1);
+  assert.equal(Buffer.from(data).toString(), "bcd");
+  assert.deepEqual(await handlers.get("save-transcription-audio")({}, 2, data), { success: false });
 });

@@ -1399,6 +1399,8 @@ export interface HuggingFaceModelFilesResult extends Omit<HuggingFaceWhisperFile
   files?: Array<
     Pick<HuggingFaceWhisperFile, "path" | "installed" | "downloadable"> & {
       slot?: string | null;
+      downloadSlot?: string;
+      legacyIdentity?: string;
       reason?: string | null;
       sizeBytes?: number | null;
       language?: string | null;
@@ -2168,7 +2170,7 @@ declare global {
       getAudioBuffer: (id: number) => Promise<ArrayBuffer | null>;
       deleteTranscriptionAudio: (id: number) => Promise<{ success: boolean }>;
       getAudioStorageUsage: () => Promise<{ fileCount: number; totalBytes: number }>;
-      deleteAllAudio: () => Promise<{ deleted: number }>;
+      deleteAllAudio: () => Promise<{ deleted: number; failed: number }>;
       syncRetentionSettings?: (settings: {
         audioRetentionDays: number;
         transcriptRetentionDays: number;

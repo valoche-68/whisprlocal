@@ -139,11 +139,15 @@ test("with automatic updates on, an available update downloads itself exactly on
   autoUpdater.listeners["update-available"]({ version: "9.9.9" });
   assert.equal(autoUpdater.downloads, 1);
 
-  // A periodic re-check while the download is in flight must not start another.
+  // Skip periodic checks and tolerate an already outstanding result.
+  manager._autoCheckForUpdates("Periodic");
+  assert.equal(autoUpdater.calls, 0);
   autoUpdater.listeners["update-available"]({ version: "9.9.9" });
   assert.equal(autoUpdater.downloads, 1);
 
   autoUpdater.listeners["update-downloaded"]({ version: "9.9.9" });
+  manager._autoCheckForUpdates("Periodic");
+  assert.equal(autoUpdater.calls, 0);
   autoUpdater.listeners["update-available"]({ version: "9.9.9" });
   assert.equal(autoUpdater.downloads, 1, "a downloaded update is never fetched again");
 
@@ -239,6 +243,7 @@ function createLinuxBackendManager({
   debInstalled = false,
   marker,
   releaseInfo = async () => ({ version: "0.5.2", releaseDate: "2026-12-13", releaseNotes: "" }),
+  download,
   execFile,
   spawn,
 } = {}) {
@@ -283,9 +288,10 @@ function createLinuxBackendManager({
       if (request === "./archiveUpdates.cjs") {
         return {
           releaseInfo,
-          downloadVerified: async (_fetch, _info, format) => {
+          downloadVerified: async (_fetch, info, format) => {
             calls.push(["download", format]);
-            return "/tmp/WhisprLocal-0.5.2." + format;
+            if (download) await download(info);
+            return "/tmp/WhisprLocal-" + info.version + "." + format;
           },
           stageArchive: async (file, base, version) => {
             calls.push(["stage", file, base, version]);
@@ -303,7 +309,10 @@ function createLinuxBackendManager({
           spawn: (...args) => {
             calls.push(["spawn", ...args]);
             if (spawn) return spawn(...args);
-            return { unref() {} };
+            const child = new EventEmitter();
+            child.unref = () => {};
+            queueMicrotask(() => child.emit("spawn"));
+            return child;
           },
         };
       }
@@ -330,14 +339,110 @@ function createLinuxBackendManager({
   return { manager, backend: backendInstance, calls, app };
 }
 
+test("managed update keeps the chosen version during delayed checks and after staging", async () => {
+  const transfer = Promise.withResolvers();
+  const lateCheck = Promise.withResolvers();
+  let checks = 0;
+  const initialOffer = { version: "0.5.2", releaseNotes: "Initial release" };
+  const { manager, backend, calls } = createLinuxBackendManager({
+    executable: "/tmp/managed-updater-test/versions/0.5.1/whisprlocal-app",
+    marker: '{"format":"unpacked"}',
+    releaseInfo: async () => (++checks === 1 ? initialOffer : lateCheck.promise),
+    download: () => transfer.promise,
+  });
+  const sent = [];
+  manager.setWindowManager({ mainWindow: makeRendererWindow(sent) });
+  await manager.checkForUpdates();
+  const first = manager.checkForUpdates();
+  const second = manager.checkForUpdates();
+  const pending = manager.downloadUpdate();
+  await assert.rejects(backend.downloadUpdate(), /already in progress/);
+  lateCheck.resolve({ version: "0.5.3", releaseNotes: "Newer release" });
+  assert.equal((await first).version, "0.5.2");
+  assert.equal((await second).version, "0.5.2");
+  assert.equal((await manager.checkForUpdates()).version, "0.5.2");
+  assert.equal(manager.isDownloading, true);
+  transfer.resolve();
+  await pending;
+  assert.equal((await manager.checkForUpdates()).version, "0.5.2");
+  assert.equal((await manager.getUpdateInfo()).releaseNotes, initialOffer.releaseNotes);
+  assert.equal(checks, 2);
+  assert.deepEqual(
+    sent.filter((event) => event !== "checking-for-update"),
+    ["update-available", "update-downloaded"]
+  );
+  assert.deepEqual(calls, [
+    ["download", "tar.gz"],
+    ["stage", "/tmp/WhisprLocal-0.5.2.tar.gz", "/tmp/managed-updater-test", "0.5.2"],
+  ]);
+  manager.cleanup();
+});
+
+test("a failed transfer allows a fresh check and a download of the newer package", async () => {
+  let version = "0.5.2";
+  const { manager, backend } = createLinuxBackendManager({
+    executable: "/opt/WhisprLocal/whisprlocal-app",
+    debInstalled: true,
+    releaseInfo: async () => ({ version }),
+    download: async (info) => {
+      if (info.version === "0.5.2") throw new Error("Connection interrupted");
+    },
+  });
+  await manager.checkForUpdates();
+  await assert.rejects(manager.downloadUpdate(), /Connection interrupted/);
+  version = "0.5.3";
+  assert.equal((await manager.checkForUpdates()).version, version);
+  await manager.downloadUpdate();
+  assert.equal(backend.staged, "/tmp/WhisprLocal-0.5.3.deb");
+  assert.equal((await manager.getUpdateInfo()).version, version);
+  manager.cleanup();
+});
+
+test("managed install quits only after spawn succeeds and retries an asynchronous failure", async () => {
+  const children = [];
+  const { manager, backend, calls } = createLinuxBackendManager({
+    executable: "/tmp/managed-updater-test/versions/0.5.1/whisprlocal-app",
+    marker: '{"format":"unpacked"}',
+    spawn: () => {
+      const child = new EventEmitter();
+      child.unref = () => calls.push(["unref"]);
+      children.push(child);
+      return child;
+    },
+  });
+  await manager.checkForUpdates();
+  await manager.downloadUpdate();
+  const failed = manager.installUpdate();
+  await new Promise(setImmediate);
+  assert.equal(
+    calls.some(([action]) => action === "quit"),
+    false
+  );
+  assert.equal((await manager.installUpdate()).success, false);
+  children[0].emit("error", new Error("spawn EAGAIN"));
+  await assert.rejects(failed, /spawn EAGAIN/);
+  assert.equal(manager.isInstalling, false);
+  assert.equal(backend.isApplying, false);
+  assert.equal((await manager.getUpdateStatus()).updateDownloaded, true);
+  const retry = manager.installUpdate();
+  children[1].emit("spawn");
+  assert.equal((await retry).success, true);
+  assert.deepEqual(
+    calls.map(([action]) => action),
+    ["download", "stage", "spawn", "spawn", "unref", "quit"]
+  );
+  manager.cleanup();
+});
+
 test("Debian pkexec/dpkg failures wait for outcome, preserve staged update and allow same-session retry", async () => {
   const pendingExec = [];
-  let failCheck = false;
+  const offlineCheck = Promise.withResolvers();
+  let checks = 0;
   const { manager, backend, calls } = createLinuxBackendManager({
     executable: "/opt/WhisprLocal/whisprlocal-app",
     debInstalled: true,
     releaseInfo: async () => {
-      if (failCheck) throw new Error("net::ERR_INTERNET_DISCONNECTED");
+      if (++checks > 1) return offlineCheck.promise;
       return { version: "0.5.2", releaseDate: "2026-12-13", releaseNotes: "Fix" };
     },
     execFile: (_cmd, _args, callback) => {
@@ -352,6 +457,7 @@ test("Debian pkexec/dpkg failures wait for outcome, preserve staged update and a
 
   const check = await manager.checkForUpdates();
   assert.equal(check.updateAvailable, true);
+  const concurrentCheck = manager.checkForUpdates();
   await manager.downloadUpdate();
   assert.equal((await manager.getUpdateStatus()).updateDownloaded, true);
   assert.equal((await manager.getUpdateInfo())?.version, "0.5.2");
@@ -378,10 +484,10 @@ test("Debian pkexec/dpkg failures wait for outcome, preserve staged update and a
   assert.equal(pendingExec.length, 1);
 
   // A concurrent offline check must not prematurely clear isInstalling while pkexec is open.
-  failCheck = true;
-  await assert.rejects(manager.checkForUpdates(), /ERR_INTERNET_DISCONNECTED/);
+  offlineCheck.reject(new Error("net::ERR_INTERNET_DISCONNECTED"));
+  assert.equal((await concurrentCheck).version, "0.5.2");
   assert.equal(manager.isInstalling, true);
-  failCheck = false;
+  assert.equal(sent.includes("update-error"), false);
   backend.emit("error", new Error("Unrelated background failure"));
   assert.equal(manager.isInstalling, true);
   assert.equal((await manager.installUpdate()).success, false);

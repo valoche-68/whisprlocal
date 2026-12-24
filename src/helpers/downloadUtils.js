@@ -60,16 +60,51 @@ function backoffDelay(attempt) {
   return Math.min(1000 * Math.pow(2, attempt), MAX_BACKOFF_MS);
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function downloadAbortError(signal) {
+  if (signal?.reason?.name === "TimeoutError") {
+    return Object.assign(new Error("Download timed out"), { code: "TIMEOUT" });
+  }
+  return Object.assign(new Error("Download cancelled"), { isAbort: true });
+}
+
+// Model managers use createDownloadSignal(), while Hub metadata uses native AbortSignal.
+function listenForAbort(signal, abort) {
+  if (!signal) return () => {};
+  if (signal.addEventListener) {
+    signal.addEventListener("abort", abort, { once: true });
+    return () => signal.removeEventListener("abort", abort);
+  }
+  const previous = signal.onAbort;
+  signal.onAbort = abort;
+  return () => {
+    if (signal.onAbort === abort) signal.onAbort = previous;
+  };
+}
+
+function waitBeforeRetry(ms, signal) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(finish, ms);
+    const unsubscribe = listenForAbort(signal, finish);
+    function finish() {
+      clearTimeout(timer);
+      unsubscribe();
+      resolve();
+    }
+  });
 }
 
 function downloadAttempt(url, tempPath, options) {
-  const { onProgress, signal, startOffset = 0, expectedSize = 0 } = options;
+  const { onProgress, signal, startOffset = 0, expectedSize = 0, timeout } = options;
+  // Bound inactivity from the first request through the last chunk. A caller can
+  // shorten the stall threshold without limiting the duration of a healthy transfer.
+  const stallMs =
+    Number.isFinite(timeout) && timeout > 0
+      ? Math.min(timeout, STALL_TIMEOUT_MS)
+      : STALL_TIMEOUT_MS;
 
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
-      reject(Object.assign(new Error("Download cancelled"), { isAbort: true }));
+      reject(downloadAbortError(signal));
       return;
     }
 
@@ -86,11 +121,14 @@ function downloadAttempt(url, tempPath, options) {
     let lastProgressUpdate = 0;
     let settled = false;
 
+    const resetStallTimer = () => {
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        fail(Object.assign(new Error(`Download stalled for ${stallMs} ms`), { code: "ETIMEDOUT" }));
+      }, stallMs);
+    };
+
     const cleanup = () => {
-      if (stallTimer) {
-        clearTimeout(stallTimer);
-        stallTimer = null;
-      }
       if (request) {
         request.abort();
         request = null;
@@ -112,17 +150,10 @@ function downloadAttempt(url, tempPath, options) {
     const fail = (error) => {
       if (settled) return;
       settled = true;
-      if (signal) signal.onAbort = null;
+      clearTimeout(stallTimer);
+      unsubscribe();
       cleanup().then(() => reject(error));
     };
-
-    const onAbort = () => {
-      fail(Object.assign(new Error("Download cancelled"), { isAbort: true }));
-    };
-
-    if (signal) {
-      signal.onAbort = onAbort;
-    }
 
     request = net.request({
       url,
@@ -135,9 +166,9 @@ function downloadAttempt(url, tempPath, options) {
     }
 
     request.on("response", (response) => {
-      if (signal?.aborted) {
+      if (settled || signal?.aborted) {
         response.resume();
-        fail(Object.assign(new Error("Download cancelled"), { isAbort: true }));
+        if (!settled) fail(downloadAbortError(signal));
         return;
       }
 
@@ -176,22 +207,12 @@ function downloadAttempt(url, tempPath, options) {
         totalSize = expectedSize;
       }
 
-      const resetStallTimer = () => {
-        if (stallTimer) clearTimeout(stallTimer);
-        stallTimer = setTimeout(() => {
-          fail(
-            Object.assign(new Error("Download stalled — no data received for 30s"), {
-              code: "ETIMEDOUT",
-            })
-          );
-        }, STALL_TIMEOUT_MS);
-      };
-
       resetStallTimer();
 
       response.on("data", (chunk) => {
+        if (settled) return;
         if (signal?.aborted) {
-          fail(Object.assign(new Error("Download cancelled"), { isAbort: true }));
+          fail(downloadAbortError(signal));
           return;
         }
         downloadedSize += chunk.length;
@@ -201,17 +222,8 @@ function downloadAttempt(url, tempPath, options) {
 
       pipeline(response, activeFile, (err) => {
         if (settled) return;
-        if (stallTimer) {
-          clearTimeout(stallTimer);
-          stallTimer = null;
-        }
-        if (signal) signal.onAbort = null;
         if (err) {
-          if (signal?.aborted) {
-            fail(Object.assign(new Error("Download cancelled"), { isAbort: true }));
-          } else {
-            fail(err);
-          }
+          fail(signal?.aborted ? downloadAbortError(signal) : err);
         } else if (totalSize > 0 && downloadedSize < totalSize) {
           fail(
             Object.assign(
@@ -221,6 +233,8 @@ function downloadAttempt(url, tempPath, options) {
           );
         } else {
           settled = true;
+          clearTimeout(stallTimer);
+          unsubscribe();
           resolve({ downloadedSize, totalSize });
         }
       });
@@ -228,7 +242,7 @@ function downloadAttempt(url, tempPath, options) {
 
     request.on("error", (err) => {
       if (signal?.aborted) {
-        fail(Object.assign(new Error("Download cancelled"), { isAbort: true }));
+        fail(downloadAbortError(signal));
       } else if (isTlsError(err)) {
         fail(
           Object.assign(new Error(`Certificate error: ${err.message}`), {
@@ -241,7 +255,13 @@ function downloadAttempt(url, tempPath, options) {
       }
     });
 
-    request.end();
+    const unsubscribe = listenForAbort(signal, () => fail(downloadAbortError(signal)));
+    resetStallTimer();
+    try {
+      request.end();
+    } catch (error) {
+      fail(error);
+    }
 
     function emitProgress() {
       if (!onProgress) return;
@@ -279,7 +299,7 @@ async function verifyFileSha256(filePath, expectedSha256, signal) {
   if (!/^[a-f0-9]{64}$/.test(expectedSha256)) throw new Error("Invalid expected SHA-256");
   const hash = createHash("sha256");
   for await (const chunk of fs.createReadStream(filePath)) {
-    if (signal?.aborted) throw Object.assign(new Error("Download cancelled"), { isAbort: true });
+    if (signal?.aborted) throw downloadAbortError(signal);
     hash.update(chunk);
   }
   if (hash.digest("hex") !== expectedSha256) {
@@ -311,18 +331,18 @@ async function downloadFile(url, destPath, options = {}) {
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (signal?.aborted) {
-      throw Object.assign(new Error("Download cancelled"), { isAbort: true });
+      throw downloadAbortError(signal);
     }
 
     if (attempt > 0) {
       const delay = backoffDelay(attempt - 1);
       debugLogger.info("Retrying download", { attempt, delay, startOffset });
-      await sleep(delay);
+      await waitBeforeRetry(delay, signal);
 
       // Update startOffset from temp file in case partial data was written
       try {
         const stats = await fsPromises.stat(tempPath);
-        if (stats.size > 0) startOffset = stats.size;
+        startOffset = stats.size;
       } catch {
         startOffset = 0;
       }
@@ -335,6 +355,7 @@ async function downloadFile(url, destPath, options = {}) {
           signal,
           startOffset,
           expectedSize,
+          timeout: options.timeout,
         });
       } catch (error) {
         // A temp file that is already whole (the app quit while hashing it) gets 416 for
@@ -343,7 +364,7 @@ async function downloadFile(url, destPath, options = {}) {
       }
 
       await verifyFileSha256(tempPath, options.expectedSha256, signal);
-      if (signal?.aborted) throw Object.assign(new Error("Download cancelled"), { isAbort: true });
+      if (signal?.aborted) throw downloadAbortError(signal);
 
       // Atomic move to final path
       try {

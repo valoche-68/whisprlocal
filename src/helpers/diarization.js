@@ -226,9 +226,7 @@ class DiarizationManager {
             },
           });
         } catch (error) {
-          if (error.isAbort) {
-            throw new Error("Download interrupted by user");
-          }
+          if (error.isAbort) throw error;
           debugLogger.warn("Silero VAD model download failed", {
             error: error.message,
             modelsDir,
@@ -244,7 +242,7 @@ class DiarizationManager {
       return { success: true, path: modelsDir };
     } catch (error) {
       if (error.isAbort) {
-        throw new Error("Download interrupted by user");
+        throw new Error("Download interrupted by user", { cause: error });
       }
       if (progressCallback) {
         progressCallback({ type: "error", error: error.message });
@@ -265,10 +263,8 @@ class DiarizationManager {
       });
     }
 
-    const unbzip2 = require("unbzip2-stream");
-    const tar = require("tar");
-    const { pipeline } = require("stream/promises");
-    await pipeline(fs.createReadStream(archivePath), unbzip2(), tar.x({ cwd: destDir }));
+    const { extractBzip2Archive } = require("./bzip2Archive");
+    await extractBzip2Archive(archivePath, destDir);
   }
 
   _runSystemTar(archivePath, destDir) {

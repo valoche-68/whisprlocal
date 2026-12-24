@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "site/**"
+      - "scripts/whisprlocal/prepare-pages.cjs"
       - ".github/workflows/pages.yml"
       - "docs/screenshots/onboarding-fr.png"
       - "docs/screenshots/onboarding-languages-fr.png"
@@ -12,6 +13,11 @@ on:
   schedule:
     - cron: "23 6 * * *"
   workflow_dispatch:
+    inputs:
+      published_tag:
+        description: Expected stable release tag, if refreshing after publication
+        required: false
+        type: string
 
 permissions: {}
 
@@ -21,6 +27,7 @@ concurrency:
 
 jobs:
   build:
+    # The github-pages environment accepts deployments from main only.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -28,10 +35,22 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          ref: main
           persist-credentials: false
-      - name: Prepare the public website
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 24
+      - name: Read the latest published version
         env:
           GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/latest-release.json" || {
+            echo "::error::Cannot read the latest release. Keeping the current website online."
+            exit 1
+          }
+      - name: Prepare and validate the public website
+        env:
+          PUBLISHED_TAG: ${{ inputs.published_tag }}
         run: |
           install -D site/index.html _site/index.html
           install -D site/fr/index.html _site/fr/index.html
@@ -41,53 +60,7 @@ jobs:
           install -D docs/screenshots/onboarding-fr.png _site/assets/setup.png
           install -D docs/screenshots/onboarding-languages-fr.png _site/assets/languages.png
           install -D src/assets/icon.png _site/assets/icon.png
-          if gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/latest-release.json"; then
-            python3 - "$RUNNER_TEMP/latest-release.json" <<'PY'
-          import json
-          import os
-          import re
-          import sys
-          from pathlib import Path
-
-          repo = os.environ["GITHUB_REPOSITORY"]
-          root = f"https://github.com/{repo}/releases"
-          release = json.loads(Path(sys.argv[1]).read_text())
-          tag = release["tag_name"]
-          if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
-              sys.exit(0)
-
-          assets = {asset["name"] for asset in release["assets"]}
-          for page in [Path("_site/classic/index.html"), Path("_site/classic/fr/index.html")]:
-              html = page.read_text(encoding="utf-8")
-              for extension in ("deb", "AppImage", "tar.gz"):
-                  filename = f"WhisprLocal-{tag[1:]}-linux-x64.{extension}"
-                  if filename in assets:
-                      html = html.replace(
-                          f'href="{root}/latest" data-package="{extension}"',
-                          f'href="{root}/download/{tag}/{filename}"',
-                      )
-              page.write_text(html, encoding="utf-8")
-
-          version = tag[1:]
-          # Keep the homepage links, labels and shell examples on the same release.
-          if all(f"WhisprLocal-{version}-linux-x64.{ext}" in assets
-                 for ext in ("deb", "AppImage", "tar.gz")):
-              page = Path("_site/index.html")
-              html = page.read_text(encoding="utf-8")
-              version_match = re.search(
-                  r"/releases/download/v(\d+\.\d+\.\d+)/WhisprLocal-\1-linux-x64\.deb",
-                  html,
-              )
-              if version_match:
-                  original = version_match[1]
-                  html = re.sub(
-                      r"(?<![\d.])" + re.escape(original) + r"(?!\d|\.\d)",
-                      version,
-                      html,
-                  )
-                  page.write_text(html, encoding="utf-8")
-          PY
-          fi
+          node scripts/whisprlocal/prepare-pages.cjs < "$RUNNER_TEMP/latest-release.json"
       - uses: actions/upload-pages-artifact@v5.0.0
         with:
           path: _site

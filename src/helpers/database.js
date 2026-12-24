@@ -229,7 +229,7 @@ function resolveActionFields(kind, fields) {
 
 function toActionItem(row) {
   if (!row) return null;
-  let sections = null;
+  let sections;
   try {
     sections = row.sections ? JSON.parse(row.sections) : null;
   } catch {
@@ -3464,7 +3464,26 @@ class DatabaseManager {
     }
   }
 
-  clearTranscriptions() {
+  _removeTranscriptionAudio(ids, removeAudio) {
+    if (!removeAudio) return new Set();
+    try {
+      return new Set(removeAudio(ids).failedIds);
+    } catch (error) {
+      if (!error?.audioDirectoryUnreadable) throw error;
+      // Without a directory listing, keep rows with a known recording for retry.
+      // Text-only rows and expired counters can still be removed on schedule.
+      const recorded = new Set(this.getTranscriptionIdsWithAudio());
+      const failed = new Set(ids.filter((id) => recorded.has(id)).map(String));
+      debugLogger.warn(
+        "Cannot read recordings during history cleanup",
+        { code: error.code, retained: failed.size },
+        "audio-storage"
+      );
+      return failed;
+    }
+  }
+
+  clearTranscriptions(removeAudio) {
     try {
       if (!this.db) {
         throw new Error("Database not initialized");
@@ -3478,10 +3497,12 @@ class DatabaseManager {
       // A tombstone is the clearing account's to push. Its token can only delete
       // its own cloud's copy, so a legacy row's copy in another account's stays.
       const tombstone = this.db.prepare(
-        `UPDATE transcriptions SET deleted_at = datetime('now'), sync_status = 'pending', account_id = COALESCE(account_id, ?) WHERE cloud_id IS NOT NULL AND deleted_at IS NULL AND ${scope.sql}`
+        `UPDATE transcriptions SET deleted_at = datetime('now'), sync_status = 'pending', account_id = COALESCE(account_id, ?) WHERE cloud_id IS NOT NULL AND deleted_at IS NULL AND ${scope.sql}
+         AND id NOT IN (SELECT value FROM json_each(?))`
       );
       const hardDelete = this.db.prepare(
-        `DELETE FROM transcriptions WHERE cloud_id IS NULL AND ${scope.sql}`
+        `DELETE FROM transcriptions WHERE cloud_id IS NULL AND ${scope.sql}
+         AND id NOT IN (SELECT value FROM json_each(?))`
       );
       // One rule decides every row: a counter the cloud never received is
       // erased outright, and only a counter it did receive leaves a tombstone
@@ -3528,9 +3549,12 @@ class DatabaseManager {
       const clearedThrough = new Date().toISOString();
       const clearAll = this.db.transaction(() => {
         const ids = clearedIds.all(...scope.params).map((row) => row.id);
+        // Keep a visible row for each recording that could not be removed.
+        const failed = this._removeTranscriptionAudio(ids, removeAudio);
+        const excluded = JSON.stringify([...failed]);
         const cleared =
-          tombstone.run(this.activeAccountId, ...scope.params).changes +
-          hardDelete.run(...scope.params).changes;
+          tombstone.run(this.activeAccountId, ...scope.params, excluded).changes +
+          hardDelete.run(...scope.params, excluded).changes;
         updateClearState.run("", clearedThrough);
         if (this.activeAccountId) updateClearState.run(this.activeAccountId, clearedThrough);
         // The account-wide cutoff is what erases rows this device no longer
@@ -3545,9 +3569,9 @@ class DatabaseManager {
         if (hasSyncedRows) {
           queueAnalyticsClear.run(this.activeAccountId, clearedThrough);
         }
-        return { cleared, ids };
+        return { cleared, ids: ids.filter((id) => !failed.has(String(id))), success: !failed.size };
       });
-      return { ...clearAll(), success: true };
+      return clearAll();
     } catch (error) {
       debugLogger.error("Error clearing transcriptions", { error: error.message }, "database");
       throw error;
@@ -3555,9 +3579,9 @@ class DatabaseManager {
   }
 
   /** Purges transcriptions and their Insights counters older than the retention window.
-   *  Returns the affected transcription ids so callers can drop the matching audio files.
+   *  Removes matching audio in one pass. Failed recordings remain eligible for the next sweep.
    *  Runs even with no expired transcriptions: counters outlive tombstoned rows. */
-  deleteTranscriptionsExpiredBefore(retentionDays) {
+  deleteTranscriptionsExpiredBefore(retentionDays, removeAudio) {
     try {
       if (!this.db) {
         throw new Error("Database not initialized");
@@ -3576,10 +3600,12 @@ class DatabaseManager {
         .map((row) => row.id);
 
       const tombstone = this.db.prepare(
-        `UPDATE transcriptions SET deleted_at = datetime('now'), sync_status = 'pending', account_id = COALESCE(account_id, ?) WHERE cloud_id IS NOT NULL AND deleted_at IS NULL AND created_at < ? AND ${scope.sql}`
+        `UPDATE transcriptions SET deleted_at = datetime('now'), sync_status = 'pending', account_id = COALESCE(account_id, ?) WHERE cloud_id IS NOT NULL AND deleted_at IS NULL AND created_at < ? AND ${scope.sql}
+         AND id NOT IN (SELECT value FROM json_each(?))`
       );
       const hardDelete = this.db.prepare(
-        `DELETE FROM transcriptions WHERE cloud_id IS NULL AND created_at < ? AND ${scope.sql}`
+        `DELETE FROM transcriptions WHERE cloud_id IS NULL AND created_at < ? AND ${scope.sql}
+         AND id NOT IN (SELECT value FROM json_each(?))`
       );
       // Counters follow the transcripts they describe, on the same cutoff and
       // in the same transaction. Matched on created_at, never occurred_at:
@@ -3601,14 +3627,16 @@ class DatabaseManager {
            AND deleted_at IS NULL AND created_at < ?`
       );
       let analyticsPurged = 0;
+      const failed = this._removeTranscriptionAudio(expired, removeAudio);
+      const excluded = JSON.stringify([...failed]);
       this.db.transaction(() => {
-        tombstone.run(this.activeAccountId, cutoff, ...scope.params);
-        hardDelete.run(cutoff, ...scope.params);
+        tombstone.run(this.activeAccountId, cutoff, ...scope.params, excluded);
+        hardDelete.run(cutoff, ...scope.params, excluded);
         analyticsPurged =
           tombstoneSyncedAnalytics.run(cutoff, this.activeAccountId).changes +
           purgeUnsyncedAnalytics.run(this.activeAccountId, cutoff).changes;
       })();
-      return { ids: expired, analyticsPurged };
+      return { ids: expired.filter((id) => !failed.has(String(id))), analyticsPurged };
     } catch (error) {
       debugLogger.error(
         "Error purging expired transcriptions",
@@ -8740,7 +8768,6 @@ class DatabaseManager {
       if (!this.db) throw new Error("Database not initialized");
       return this.db.transaction(() => {
         let note = null;
-        let space = null;
         let folder = null;
 
         if (noteId != null) {
@@ -8753,10 +8780,7 @@ class DatabaseManager {
             }
           }
         }
-        if (spaceId != null) {
-          space = this.getSpace(spaceId);
-          if (!space) return null;
-        }
+        if (spaceId != null && !this.getSpace(spaceId)) return null;
         if (folderId != null) {
           folder = this._getFolderInAccountScope(folderId);
           if (!folder || folder.deleted_at || !this.getSpace(folder.space_id)) return null;

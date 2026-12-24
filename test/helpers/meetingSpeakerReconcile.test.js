@@ -64,7 +64,8 @@ function loadHandlers() {
   try {
     const IPCHandlers = require(handlersModulePath);
     const liveSpeakerIdentifier = require(identifierModulePath);
-    return { IPCHandlers, liveSpeakerIdentifier, broadcasts };
+    const DatabaseManager = require("../../src/helpers/database");
+    return { IPCHandlers, liveSpeakerIdentifier, broadcasts, DatabaseManager };
   } finally {
     Module._load = originalLoad;
   }
@@ -73,6 +74,7 @@ function loadHandlers() {
 function createMappingRecorder(existingMappings) {
   const calls = { set: [], remove: [] };
   const databaseManager = {
+    db: { transaction: (work) => work },
     getSpeakerMappings: () => existingMappings,
     setSpeakerMapping: (noteId, speakerId, profileId, displayName) => {
       calls.set.push({ noteId, speakerId, profileId, displayName });
@@ -139,6 +141,103 @@ test("reconciliation migrates the mapping when the offline id differs", () => {
   assert.equal(calls.set.length, 1);
   assert.equal(calls.set[0].speakerId, "speaker_0");
   assert.deepEqual(calls.remove, [{ noteId: NOTE_ID, speakerId: "speaker_3" }]);
+});
+
+function storedSpeakers(t) {
+  const { IPCHandlers, DatabaseManager } = loadHandlers();
+  const db = new (require("better-sqlite3"))(":memory:");
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE speaker_mappings (
+    note_id INTEGER, speaker_id TEXT, profile_id INTEGER, display_name TEXT NOT NULL,
+    PRIMARY KEY (note_id, speaker_id)
+  )`);
+  const manager = Object.assign(Object.create(DatabaseManager.prototype), {
+    db,
+    getNote: (id) => ({ id }),
+  });
+  manager.setSpeakerMapping(NOTE_ID, "speaker_0", 5, "Alice");
+  manager.setSpeakerMapping(NOTE_ID, "speaker_1", null, "Bob");
+  const ipc = Object.assign(Object.create(IPCHandlers.prototype), { databaseManager: manager });
+  const live = {
+    speaker_0: { noteId: NOTE_ID, embedding: [1, 0], displayName: "Old name" },
+    speaker_1: { noteId: NOTE_ID, embedding: [0, 1], displayName: "Bob" },
+  };
+  const rows = () =>
+    db
+      .prepare(
+        "SELECT speaker_id, display_name, profile_id FROM speaker_mappings ORDER BY speaker_id"
+      )
+      .raw()
+      .all();
+  return { ipc, live, manager, rows };
+}
+
+test("reconciliation preserves both manually named voices when offline ids swap", (t) => {
+  const { ipc, live, rows } = storedSpeakers(t);
+  const segments = [{ speaker: "speaker_0" }, { speaker: "speaker_1" }];
+  const names = ipc._reconcileLiveSpeakerState(
+    live,
+    { speaker_0: [0, 1], speaker_1: [1, 0] },
+    segments
+  );
+  assert.deepEqual(rows(), [
+    ["speaker_0", "Bob", null],
+    ["speaker_1", "Alice", 5],
+  ]);
+  assert.deepEqual(
+    segments.map((segment) => segment.speakerName),
+    ["Bob", "Alice"]
+  );
+  assert.deepEqual(names.get("speaker_0"), { speaker: "speaker_1", name: "Alice" });
+});
+
+test("a fallback profile can reuse a moved speaker id while an unmatched voice stays put", (t) => {
+  const { ipc, live, rows } = storedSpeakers(t);
+  live.speaker_2 = { embedding: [-1, 0], displayName: "Carol", profileId: 7 };
+  const names = ipc._reconcileLiveSpeakerState(
+    live,
+    { speaker_0: [-1, 0], speaker_3: [1, 0] },
+    [],
+    NOTE_ID
+  );
+  assert.deepEqual(rows(), [
+    ["speaker_0", "Carol", 7],
+    ["speaker_1", "Bob", null],
+    ["speaker_3", "Alice", 5],
+  ]);
+  assert.equal(names.has("speaker_1"), false);
+});
+
+test("a failed speaker reassignment rolls back all earlier moves", (t) => {
+  const { ipc, live, manager, rows } = storedSpeakers(t);
+  const before = rows();
+  const segments = [{ speaker: "speaker_0" }, { speaker: "speaker_1" }];
+  const save = manager.setSpeakerMapping.bind(manager);
+  manager.setSpeakerMapping = (noteId, speakerId, ...rest) => {
+    if (speakerId === "speaker_1") throw new Error("write failed");
+    return save(noteId, speakerId, ...rest);
+  };
+  assert.throws(
+    () => ipc._reconcileLiveSpeakerState(live, { speaker_0: [0, 1], speaker_1: [1, 0] }, segments),
+    /write failed/
+  );
+  assert.deepEqual(rows(), before);
+  assert.deepEqual(segments, [{ speaker: "speaker_0" }, { speaker: "speaker_1" }]);
+});
+
+test("a voice cannot displace an unmatched manual name, even via a fallback profile", (t) => {
+  const { ipc, live, rows } = storedSpeakers(t);
+  const before = rows();
+  for (const candidate of [
+    live,
+    { speaker_2: { embedding: [1, 0], displayName: "Carol", profileId: 7 } },
+  ]) {
+    assert.throws(
+      () => ipc._reconcileLiveSpeakerState(candidate, { speaker_1: [1, 0] }, [], NOTE_ID),
+      /unmatched speaker mapping/
+    );
+    assert.deepEqual(rows(), before);
+  }
 });
 
 // A permissive `this` for setupHandlers: registration only stores closures.

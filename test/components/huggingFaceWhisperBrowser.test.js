@@ -1222,3 +1222,160 @@ test("an installed Hub language model can be removed after confirmation", async 
   assert.deepEqual(calls, ["imported:one-verified.gguf"]);
   assert.ok($('[data-testid="hf-language-download"]'));
 });
+
+async function localChange(name = LOCAL_MODELS_CHANGED_EVENT) {
+  await ui.act(() => happyWindow.dispatchEvent(new happyWindow.Event(name)));
+  await ui.settle();
+}
+
+test("reopening the Hub and local inventory events reconcile installed files without repeating the search", async (t) => {
+  const repo = "org/model";
+  const file = {
+    path: "one.gguf",
+    slot: "one-verified.gguf",
+    downloadable: true,
+    installed: true,
+  };
+  let searches = 0;
+  let models = [];
+  happyWindow.electronAPI = {
+    searchHuggingFaceModels: async () => {
+      searches += 1;
+      return {
+        success: true,
+        repos: [{ id: repo, listing: { success: true, repo, files: [file] } }],
+      };
+    },
+    listHuggingFaceModelFiles: async () => ({ success: false }),
+    downloadHuggingFaceModelFile: async () => ({ success: false }),
+    modelDelete: async () => ({ success: true }),
+    modelGetAll: async () => models,
+  };
+  const { $ } = await mount(t, { kind: "language" });
+  await click($('[data-testid="hf-language-open"]'));
+  await click($('[data-testid="hf-language-repos"] button[data-repo]'));
+  assert.ok($('[aria-label="Remove one.gguf"]'));
+  await ui.press($('[role="dialog"]'), "Escape");
+  await ui.settle();
+
+  // An external removal while the dialog was closed must also clear the cached details.
+  await click($('[data-testid="hf-language-open"]'));
+  assert.equal($('[data-testid="hf-language-repo-installed"]'), null);
+  assert.equal($('[aria-label="Remove one.gguf"]'), null);
+  assert.ok($('[data-testid="hf-language-download"]'));
+
+  models = [{ id: "imported:one-verified.gguf", isDownloaded: true }];
+  await localChange();
+  assert.ok($('[data-testid="hf-language-repo-installed"]'));
+  assert.ok($('[aria-label="Remove one.gguf"]'));
+  models = [];
+  await localChange("openwhispr-models-cleared");
+  assert.equal($('[data-testid="hf-language-repo-installed"]'), null);
+  assert.ok($('[data-testid="hf-language-download"]'));
+  assert.equal(searches, 1);
+});
+
+test("translator reinstall keeps progress, ignores late inventory and only removes the new slot", async (t) => {
+  const repo = "org/model";
+  const legacy = "one.gguf";
+  const slot = "one-123456abcdef.gguf";
+  const file = {
+    path: legacy,
+    slot: legacy,
+    downloadSlot: slot,
+    legacyIdentity: "old-file",
+    downloadable: true,
+    installed: true,
+  };
+  const removed = [];
+  const transfer = Promise.withResolvers();
+  let inventory = {
+    data: { translation: [{ id: legacy, installed: true, fileIdentity: "old-file" }] },
+  };
+  happyWindow.electronAPI = {
+    searchHuggingFaceModels: async () => ({
+      success: true,
+      repos: [{ id: repo, listing: { success: true, repo, files: [file] } }],
+    }),
+    listHuggingFaceModelFiles: async () => ({ success: false }),
+    downloadHuggingFaceModelFile: () => transfer.promise,
+    accessibilityAction: async (action, ...args) => {
+      if (action === "models") return inventory;
+      removed.push([action, ...args]);
+      return { data: { removed: true } };
+    },
+  };
+  const { $, $$ } = await mount(t, { kind: "translation" });
+  await click($('[data-testid="hf-translation-open"]'));
+  await click($('[data-testid="hf-translation-repos"] button[data-repo]'));
+  assert.ok($('[aria-label="Remove one.gguf"]'));
+  await localChange();
+  assert.ok($('[aria-label="Remove one.gguf"]'));
+  inventory = {
+    data: { translation: [{ id: legacy, installed: true, fileIdentity: "replacement" }] },
+  };
+  await localChange();
+  assert.ok(
+    $('[data-testid="hf-translation-download"]'),
+    "a different import reused the legacy name"
+  );
+
+  await click($('[data-testid="hf-translation-download"]'));
+  inventory = { data: { translation: [{ id: slot, installed: true }] } };
+  await localChange();
+  assert.ok($('[data-testid="hf-translation-progress"]'));
+  assert.ok($('[data-testid="hf-translation-repo-progress"]'));
+  assert.equal($('[aria-label="Remove one.gguf"]'), null);
+  const stale = Promise.withResolvers();
+  inventory = stale.promise;
+  await localChange();
+  await ui.act(() => transfer.resolve({ success: true, model: slot, fileName: slot }));
+  await ui.settle();
+  await ui.act(() => stale.resolve({ data: { translation: [] } }));
+  await ui.settle();
+  assert.ok($('[data-testid="hf-translation-repo-installed"]'));
+  await click($('[aria-label="Remove one.gguf"]'));
+  await click(
+    $$('[role="dialog"] button').find((button) => button.textContent.trim() === "Delete")
+  );
+  assert.deepEqual(removed, [["model", "translation", "remove", slot]]);
+  assert.ok($('[data-testid="hf-translation-download"]'));
+});
+
+for (const [kind, slot, path] of [
+  ["whisper", "base", "ggml-base.bin"],
+  ["voice", "fr_FR-test-medium", "fr/fr_FR/test/medium/fr_FR-test-medium.onnx"],
+]) {
+  test(
+    kind + ": a local download or removal updates the open repository and the results",
+    async (t) => {
+      const repo = "org/model";
+      const file = { path, slot, downloadable: true, installed: false };
+      let installed = true;
+      happyWindow.electronAPI = {
+        searchHuggingFaceModels: async () => ({
+          success: true,
+          repos: [{ id: repo, listing: { success: true, repo, files: [file] } }],
+        }),
+        listHuggingFaceModelFiles: async () => ({ success: false }),
+        downloadHuggingFaceModelFile: async () => ({ success: false }),
+        listWhisperModels: async () => ({
+          success: true,
+          models: [{ model: slot, downloaded: installed }],
+        }),
+        accessibilityAction: async () => ({ data: { voices: [{ id: slot, installed }] } }),
+      };
+      const { $ } = await mount(t, { kind, testIdPrefix: "hub" });
+      await click($('[data-testid="hub-open"]'));
+      await click($('[data-testid="hub-repos"] button[data-repo]'));
+      assert.ok($('[data-testid="hub-download"]'));
+      await localChange();
+      assert.ok($('[data-testid="hub-repo-installed"]'));
+      assert.equal($('[data-testid="hub-download"]'), null);
+      installed = false;
+      await localChange();
+      assert.equal($('[data-testid="hub-repo-installed"]'), null);
+      assert.ok($('[data-testid="hub-download"]'));
+    }
+  );
+}

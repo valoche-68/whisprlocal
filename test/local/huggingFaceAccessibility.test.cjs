@@ -377,7 +377,10 @@ test("translation listing marks only compatible single-file GGUF as downloadable
   assert.equal(res.url, "https://huggingface.co/Qwen/Test-GGUF");
   const byPath = Object.fromEntries(res.files.map((f) => [f.path, f]));
   assert.equal(byPath["Model-Q4_K_M.gguf"].downloadable, true);
-  assert.equal(byPath["Model-Q4_K_M.gguf"].slot, "Model-Q4_K_M.gguf");
+  assert.equal(
+    byPath["Model-Q4_K_M.gguf"].slot,
+    `Model-Q4_K_M-${sha256(gguf()).slice(0, 12)}.gguf`
+  );
   assert.equal(byPath["Model-Q4_K_M.gguf"].language, "multi");
   assert.equal(byPath["Model-Q8_0-00001-of-00002.gguf"].reason, "split");
   assert.equal(byPath["mmproj-Model-f16.gguf"].reason, "projector");
@@ -414,16 +417,13 @@ test("translation download installs a verified pinned GGUF once", async (t) => {
     path: "Model-Q4_K_M.gguf",
     revision: REV,
   });
-  assert.deepEqual(res, {
-    success: true,
-    model: "Model-Q4_K_M.gguf",
-    fileName: "Model-Q4_K_M.gguf",
-  });
+  const fileName = `Model-Q4_K_M-${sha256(bytes).slice(0, 12)}.gguf`;
+  assert.deepEqual(res, { success: true, model: fileName, fileName });
   const dir = path.join(userData, "accessibility", "translation");
-  const installed = path.join(dir, "Model-Q4_K_M.gguf");
+  const installed = path.join(dir, fileName);
   assert.ok(fs.readFileSync(installed).equals(bytes));
   assert.equal(fs.statSync(installed).mode & 0o777, 0o600);
-  assert.deepEqual(fs.readdirSync(dir), ["Model-Q4_K_M.gguf"]);
+  assert.deepEqual(fs.readdirSync(dir), [fileName]);
   const dl = hubFake.downloads[0];
   assert.equal(dl.url, `https://huggingface.co/Qwen/Test-GGUF/resolve/${REV}/Model-Q4_K_M.gguf`);
   assert.equal(dl.options.expectedSha256, sha256(bytes));
@@ -437,6 +437,69 @@ test("translation download installs a verified pinned GGUF once", async (t) => {
     path: "Model-Q4_K_M.gguf",
   });
   assert.equal(again.code, "ALREADY_INSTALLED");
+});
+
+test("translations from two repos with the same filename can be installed and removed independently", async (t) => {
+  const hubFake = fakeHub();
+  const first = gguf();
+  const second = gguf();
+  second[100] = 2;
+  translationRepo(hubFake, "Qwen/First", { bytes: first });
+  translationRepo(hubFake, "Qwen/Second", { bytes: second });
+  const { api, userData } = make(t, hubFake);
+  const dir = path.join(userData, "accessibility", "translation");
+  const download = (repo) => api.download("translation", { repo, path: "Model-Q4_K_M.gguf" });
+  const listing = async (repo) => (await api.list("translation", repo)).files[0];
+  const a = await download("Qwen/First");
+  const bListing = await listing("Qwen/Second");
+  assert.equal(bListing.installed, false);
+  assert.notEqual(bListing.slot, a.model);
+  const b = await download("Qwen/Second");
+  assert.equal(b.model, bListing.slot);
+  assert.deepEqual(fs.readFileSync(path.join(dir, b.model)), second);
+  fs.unlinkSync(path.join(dir, (await listing("Qwen/Second")).slot));
+  assert.deepEqual(fs.readFileSync(path.join(dir, a.model)), first);
+  assert.equal((await listing("Qwen/First")).installed, true);
+  assert.equal((await listing("Qwen/Second")).installed, false);
+});
+
+test("legacy translation names match only by size and cached content, including after replacement", async (t) => {
+  const hubFake = fakeHub();
+  const first = gguf();
+  const second = gguf();
+  second[100] = 2;
+  translationRepo(hubFake, "Qwen/First", { bytes: first });
+  translationRepo(hubFake, "Qwen/Second", { bytes: second });
+  const { api, userData } = make(t, hubFake);
+  const dir = path.join(userData, "accessibility", "translation");
+  fs.mkdirSync(dir, { recursive: true });
+  const name = "Model-Q4_K_M.gguf";
+  const legacy = path.join(dir, name);
+  const listing = async (repo) => (await api.list("translation", repo)).files[0];
+  const reads = t.mock.method(fs, "createReadStream");
+  fs.writeFileSync(legacy, first.subarray(0, 500));
+  assert.equal((await listing("Qwen/First")).installed, false);
+  assert.equal(reads.mock.callCount(), 0);
+  fs.writeFileSync(legacy, first);
+  const [a, b] = await Promise.all([listing("Qwen/First"), listing("Qwen/Second")]);
+  assert.equal(a.installed, true);
+  assert.equal(a.slot, name);
+  assert.equal(a.downloadSlot, `Model-Q4_K_M-${sha256(first).slice(0, 12)}.gguf`);
+  assert.equal(b.installed, false);
+  assert.notEqual(b.slot, name);
+  const again = await api.download("translation", { repo: "Qwen/First", path: name });
+  assert.equal(again.code, "ALREADY_INSTALLED");
+  assert.equal(hubFake.downloads.length, 0);
+  assert.equal(reads.mock.callCount(), 1);
+  fs.writeFileSync(legacy + ".replacement", second);
+  fs.renameSync(legacy + ".replacement", legacy);
+  assert.equal((await listing("Qwen/First")).installed, false);
+  assert.equal((await listing("Qwen/Second")).installed, true);
+  assert.equal(reads.mock.callCount(), 2);
+  const fresh = await api.download("translation", { repo: "Qwen/First", path: name });
+  assert.equal(fresh.success, true);
+  assert.equal(fresh.model, a.downloadSlot);
+  assert.deepEqual(fs.readFileSync(legacy), second);
 });
 
 test("language uses the text-generation category and exposes installed GGUFs to the model manager", async (t) => {
@@ -749,8 +812,7 @@ function pagedHub(hubFake, pages, { link } = {}) {
     for (const [key, value] of request.searchParams)
       if (key !== "cursor") next.searchParams.append(key.replace(/\[\]$/, ""), value);
     next.searchParams.set("cursor", Buffer.from(`page${index + 1}`).toString("base64"));
-    const header =
-      index + 1 < pages.length ? (link ? link(next) : `<${next}>; rel="next"`) : null;
+    const header = index + 1 < pages.length ? (link ? link(next) : `<${next}>; rel="next"`) : null;
     return { data: structuredClone(pages[index]), link: header };
   };
   return { fetchJsonPage, listings };
@@ -806,9 +868,10 @@ test("translation browse cursors belong to their exact search", async (t) => {
   const hubFake = fakeHub();
   const ids = Array.from({ length: 14 }, (_, i) => `Qwen/Mt-${i}-GGUF`);
   for (const id of ids) translationRepo(hubFake, id);
-  const paged = pagedHub(hubFake, [ids.slice(0, 7), ids.slice(7)].map((p) =>
-    p.map((id) => summary(id, { params: 4e9 }))
-  ));
+  const paged = pagedHub(
+    hubFake,
+    [ids.slice(0, 7), ids.slice(7)].map((p) => p.map((id) => summary(id, { params: 4e9 })))
+  );
   const { api } = make(t, hubFake, { fetchJsonPage: paged.fetchJsonPage });
   const first = await api.browse("translation", "mt", "likes", "any");
   assert.equal(typeof first.nextCursor, "string");
@@ -850,7 +913,10 @@ test("a next link to anything but the same Hub listing ends browsing, flagged", 
     const { api } = make(t, hubFake, { fetchJsonPage: paged.fetchJsonPage });
     const res = await api.browse("translation", "mt", "likes", "any");
     assert.equal(res.success, true);
-    assert.deepEqual(res.repos.map((r) => r.id), ids.slice(0, 2));
+    assert.deepEqual(
+      res.repos.map((r) => r.id),
+      ids.slice(0, 2)
+    );
     assert.equal(res.nextCursor, undefined);
     assert.equal(res.exhaustive, false);
     assert.equal(paged.listings.length, 1, "the refused link is never followed");
@@ -880,7 +946,10 @@ test("blank translation browse leads with presets once, then the Hub's stream", 
   assert.ok(!paged.listings[0].searchParams.has("search"));
   assert.equal(typeof first.nextCursor, "string");
   const second = await api.browse("translation", "", "trending", "any", first.nextCursor);
-  assert.deepEqual(second.repos.map((r) => r.id), live.slice(6));
+  assert.deepEqual(
+    second.repos.map((r) => r.id),
+    live.slice(6)
+  );
   assert.ok(second.repos.every((r) => !r.recommended));
   assert.equal(second.nextCursor, undefined);
 });
@@ -894,27 +963,40 @@ test("browse filters the size range exactly and says size sorts are per page", a
   ]);
   const { api } = make(t, hubFake, { fetchJsonPage: paged.fetchJsonPage });
   const small = await api.browse("translation", "x", "largest", "small");
-  assert.deepEqual(small.repos.map((r) => r.id), ["Qwen/C-GGUF", "Qwen/A-GGUF"]);
+  assert.deepEqual(
+    small.repos.map((r) => r.id),
+    ["Qwen/C-GGUF", "Qwen/A-GGUF"]
+  );
   assert.equal(small.sortedWithinPage, true);
   assert.ok(!("exhaustive" in small));
   assert.equal(paged.listings[0].searchParams.get("sort"), "downloads");
   const trending = await api.browse("translation", "x", "trending", "any");
-  assert.deepEqual(trending.repos.map((r) => r.id), ["Qwen/A-GGUF", "Qwen/B-GGUF", "Qwen/C-GGUF"]);
+  assert.deepEqual(
+    trending.repos.map((r) => r.id),
+    ["Qwen/A-GGUF", "Qwen/B-GGUF", "Qwen/C-GGUF"]
+  );
   assert.ok(!("sortedWithinPage" in trending));
 });
 
 test("browse skips repos whose listing fails and reports a Hub that fails entirely", async (t) => {
   const hubFake = fakeHub();
   translationRepo(hubFake, "Qwen/Ok-GGUF");
-  const raw = [summary("Qwen/Ok-GGUF", { params: 4e9 }), summary("Qwen/Down-GGUF", { params: 4e9 })];
+  const raw = [
+    summary("Qwen/Ok-GGUF", { params: 4e9 }),
+    summary("Qwen/Down-GGUF", { params: 4e9 }),
+  ];
   const fetchJson = async (url, options) => {
-    if (url.includes("Down-GGUF")) throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+    if (url.includes("Down-GGUF"))
+      throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
     return hubFake.fetchJson(url, options);
   };
   const paged = pagedHub({ ...hubFake, fetchJson }, [raw]);
   const { api } = make(t, hubFake, { fetchJson, fetchJsonPage: paged.fetchJsonPage });
   const res = await api.browse("translation", "x", "likes");
-  assert.deepEqual(res.repos.map((r) => r.id), ["Qwen/Ok-GGUF"]);
+  assert.deepEqual(
+    res.repos.map((r) => r.id),
+    ["Qwen/Ok-GGUF"]
+  );
   assert.equal(res.exhaustive, false);
 
   const down = pagedHub({ ...hubFake, fetchJson }, [[raw[1]]]);

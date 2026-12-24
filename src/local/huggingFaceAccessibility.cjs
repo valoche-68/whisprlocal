@@ -23,6 +23,7 @@
 //     voices, verified installable or installed only, plus `exhaustive: false` when cut short
 //   download(kind, { repo, path, revision? }) -> { success, model?, fileName?, error?, code? }
 const fs = require("node:fs");
+const { fileIdentity } = require("./translationFile.cjs");
 const fsp = require("node:fs/promises");
 const path = require("node:path");
 const crypto = require("node:crypto");
@@ -495,8 +496,7 @@ function createHuggingFaceAccessibility({
       const inRange = (repo) =>
         bucket === "any" || (repo.parameters != null && PARAMETER_BUCKETS[bucket](repo.parameters));
       const eligible = (repo) => Boolean(repo && repo._compatible && repo.trusted && inRange(repo));
-      const presets =
-        sortKey === "trending" && !text ? TRANSLATION_PRESETS : [];
+      const presets = sortKey === "trending" && !text ? TRANSLATION_PRESETS : [];
       const verify = async (candidate) => {
         let repo = candidate;
         if (typeof candidate === "string") {
@@ -567,13 +567,51 @@ function createHuggingFaceAccessibility({
     return raw;
   }
 
-  function ggufFiles(kind, raw) {
+  // Older translation downloads and manual imports share an unqualified filename.
+  // Keep their saved IDs intact, but only offer removal for the matching Hub bytes.
+  const legacyDigests = new Map();
+  async function verifiedLegacyIdentity(name, size, sha256) {
+    const file = path.join(translationDir, name);
+    try {
+      const stat = await fsp.lstat(file, { bigint: true });
+      if (!stat.isFile() || stat.size !== BigInt(size)) return false;
+      const identity = fileIdentity(stat);
+      let cached = legacyDigests.get(name);
+      if (cached?.identity !== identity) {
+        const digest = (async () => {
+          const hash = crypto.createHash("sha256");
+          for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+          if (fileIdentity(await fsp.lstat(file, { bigint: true })) !== identity) return null;
+          return hash.digest("hex");
+        })();
+        cached = { identity, digest };
+        legacyDigests.set(name, cached);
+        digest.catch(() => {
+          if (legacyDigests.get(name) === cached) legacyDigests.delete(name);
+        });
+      }
+      return (await cached.digest) === sha256 && identity;
+    } catch {
+      return false;
+    }
+  }
+
+  async function ggufFiles(kind, raw, requestedPath) {
     const trusted = isTrusted(kind, raw.id);
     const license = licenseOf(raw);
     const architecture = architectureOf(raw);
+    const directory =
+      kind === "language"
+        ? languageModelsDir && path.join(languageModelsDir, "imported")
+        : translationDir;
+    const entries = directory
+      ? await fsp.readdir(directory, { withFileTypes: true }).catch(() => [])
+      : [];
+    const installed = new Set(entries.filter((entry) => entry.isFile()).map((entry) => entry.name));
     const files = [];
     for (const sibling of Array.isArray(raw.siblings) ? raw.siblings : []) {
       const filePath = sibling?.rfilename;
+      if (requestedPath && filePath !== requestedPath) continue;
       if (!hub.isValidFilePath(filePath) || !filePath.toLowerCase().endsWith(".gguf")) continue;
       const leaf = filePath.split("/").pop().toLowerCase();
       const sha256 = SHA256.test(sibling.lfs?.sha256 || "") ? sibling.lfs.sha256 : null;
@@ -589,22 +627,20 @@ function createHuggingFaceAccessibility({
         (sizeBytes < MIN_GGUF_BYTES || sizeBytes > MAX_GGUF_BYTES ? "size" : null) ||
         (!SAFE_LICENSES.has(license) ? "license" : null) ||
         (!trusted ? "untrusted" : null);
-      const slot =
-        kind === "language"
-          ? translationInstallName(filePath).replace(
-              /\.gguf$/,
-              "-" + (sha256 || "").slice(0, 12) + ".gguf"
-            )
-          : translationInstallName(filePath);
-      const directory =
-        kind === "language"
-          ? languageModelsDir && path.join(languageModelsDir, "imported")
-          : translationDir;
+      const name = translationInstallName(filePath);
+      const downloadSlot = sha256 ? name.replace(/\.gguf$/, `-${sha256.slice(0, 12)}.gguf`) : name;
+      const legacy =
+        kind === "translation" &&
+        !reason &&
+        !installed.has(downloadSlot) &&
+        installed.has(name) &&
+        (await verifiedLegacyIdentity(name, sizeBytes, sha256));
       const file = {
         path: filePath,
         downloadable: reason === null,
-        installed: !reason && Boolean(directory && fs.existsSync(path.join(directory, slot))),
-        slot,
+        installed: !reason && (Boolean(legacy) || installed.has(downloadSlot)),
+        slot: legacy ? name : downloadSlot,
+        ...(legacy ? { downloadSlot, legacyIdentity: legacy } : {}),
         language: "multi",
       };
       if (reason) file.reason = reason;
@@ -722,7 +758,7 @@ function createHuggingFaceAccessibility({
         return { success: false, code: "INVALID_REPO", error: "Invalid Hugging Face repository" };
       const raw = await repoInfo(repoId, revision ?? null);
       let files;
-      if (kind !== "voice") files = ggufFiles(kind, raw);
+      if (kind !== "voice") files = await ggufFiles(kind, raw);
       else if (repoId === PIPER_REPO)
         files = (await officialVoices(raw.sha)).map((voice) => voiceFile(voice, true));
       else files = otherVoiceFiles(raw);
@@ -916,19 +952,22 @@ function createHuggingFaceAccessibility({
       if (toCheck.length && verdicts.every((r) => r.status === "rejected") && !shown.length)
         throw verdicts[0].reason;
       shown.sort((a, b) => candidates.indexOf(a) - candidates.indexOf(b));
-      return envelope(shown.map(({ file }) => file), {
-        ...(next < candidates.length
-          ? {
-              nextCursor: hub.encodeCursor({
-                x: { k: "voice", q: words.join(" ") },
-                r: raw.sha,
-                rr: revision ?? null,
-                o: next,
-              }),
-            }
-          : {}),
-        ...(exhaustive ? {} : { exhaustive: false }),
-      });
+      return envelope(
+        shown.map(({ file }) => file),
+        {
+          ...(next < candidates.length
+            ? {
+                nextCursor: hub.encodeCursor({
+                  x: { k: "voice", q: words.join(" ") },
+                  r: raw.sha,
+                  rr: revision ?? null,
+                  o: next,
+                }),
+              }
+            : {}),
+          ...(exhaustive ? {} : { exhaustive: false }),
+        }
+      );
     } catch (error) {
       return failure(error);
     } finally {
@@ -953,7 +992,7 @@ function createHuggingFaceAccessibility({
         "Downloads are limited to trusted Hugging Face publishers"
       );
     const raw = await repoInfo(repoId, revision);
-    const file = ggufFiles(kind, raw).find((entry) => entry.path === filePath);
+    const [file] = await ggufFiles(kind, raw, filePath);
     if (!file || !file.downloadable || !file._sha256)
       throw coded(
         kind === "language" ? "UNSUPPORTED_MODEL" : "UNSUPPORTED_TRANSLATION_MODEL",
@@ -978,6 +1017,9 @@ function createHuggingFaceAccessibility({
         inFlight.delete(key);
       }
     }
+    // A verified legacy file could disappear between listing and claiming a slot.
+    // A new installation always uses the digest-qualified name.
+    if (file.installed) throw coded("ALREADY_INSTALLED", "This model is already installed");
     const dest = path.join(translationDir, file.slot);
     const key = `translation:${file.slot}`;
     await claim(key, dest);

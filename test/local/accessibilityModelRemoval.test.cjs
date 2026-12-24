@@ -281,6 +281,26 @@ test("removing a stock translator unloads it and deletes it through the shared c
   assert.ok(models.translation.filter((m) => !m.id.endsWith(".gguf")).every((m) => m.shared));
 });
 
+test("a stale Hub deletion cannot remove a new translator imported under the same name", async (t) => {
+  const { invoke, userData } = await install(t, { managed: true });
+  const dir = path.join(userData, "accessibility", "translation");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, "mine.gguf");
+  fs.writeFileSync(file, "old");
+  const identity = async () =>
+    (await invoke("models")).data.translation.find((model) => model.id === "mine.gguf")
+      .fileIdentity;
+  const old = await identity();
+  assert.ok(old);
+  fs.writeFileSync(file + ".new", "new");
+  fs.renameSync(file + ".new", file);
+  const stale = await invoke("model", "translation", "remove", "mine.gguf", old);
+  assert.match(stale.error, /changed/);
+  assert.equal(fs.readFileSync(file, "utf8"), "new");
+  const fresh = await invoke("model", "translation", "remove", "mine.gguf", await identity());
+  assert.equal(fresh.data.removed, true);
+});
+
 test("removing an imported translator deletes only its own file and unloads it", async (t) => {
   const { invoke, userData, llama } = await install(t, { managed: true });
   const dir = path.join(userData, "accessibility", "translation");

@@ -347,10 +347,9 @@ class UpdateManager {
     this.downloadUpdate().catch(() => {});
   }
 
-  // Checks always run so the sidebar can offer a manual download when automatic
-  // updates are off; a failed background check is logged and never surfaced.
+  // Keep checking with automatic downloads off, until an update is in progress.
   _autoCheckForUpdates(label) {
-    if (this.isInstalling) return;
+    if (this.isDownloading || this.updateDownloaded || this.isInstalling) return;
     console.log(`🔄 ${label} update check...`);
     this.checkForUpdates().catch((err) => {
       console.error(`${label} update check failed:`, err);

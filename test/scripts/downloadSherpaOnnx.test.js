@@ -60,6 +60,16 @@ test("Windows runtime extraction reads a real bzip2 archive using bundled depend
   );
 });
 
+test("the model worker checks the archive root and reads the bzip2 trailer", async (t) => {
+  const { validateModelArchive } = require("../../src/helpers/modelArchiveIntegrity");
+  const archive = path.join(makeBinDir(t), "model.tar.bz2");
+  fs.writeFileSync(archive, BZIP2_FIXTURE);
+  await validateModelArchive(archive, "sherpa-fixture");
+  await assert.rejects(validateModelArchive(archive, "other-model"), /Unsafe model archive entry/);
+  fs.writeFileSync(archive, BZIP2_FIXTURE.subarray(0, -5));
+  await assert.rejects(validateModelArchive(archive, "sherpa-fixture"));
+});
+
 test("Windows runtime extraction rejects a corrupt bzip2 archive", async (t) => {
   const root = makeBinDir(t);
   const archive = path.join(root, "corrupt.tar.bz2");

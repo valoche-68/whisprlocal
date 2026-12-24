@@ -75,20 +75,26 @@ const runMainDiarization = (
     retracted = [],
     outcome = "diarized",
     diarizedSource = "system",
+    rawPcmPath = null,
     diarizationSegments = [{ start: 0, end: 120, speaker: "speaker_00" }],
   } = {}
 ) =>
   new Promise((resolve) => {
     const diarizationManager = new DiarizationManager();
     diarizationManager.isAvailable = () => outcome !== "skipped";
-    diarizationManager.convertRawPcmToWav = async () => {
+    diarizationManager.convertRawPcmToWav = async (input) => {
       if (outcome === "failed") throw new Error("Raw PCM file is empty");
       // The diarized path reads the WAV's size for its duration.
-      const wavPath = path.join(os.tmpdir(), `ow-epoch-test-${process.pid}-${Date.now()}.wav`);
+      const wavPath = rawPcmPath
+        ? `${input}.wav`
+        : path.join(os.tmpdir(), `ow-epoch-test-${process.pid}-${Date.now()}.wav`);
       fs.writeFileSync(wavPath, Buffer.alloc(32000 * 120));
       return wavPath;
     };
-    diarizationManager.diarize = async () => diarizationSegments;
+    diarizationManager.diarize = async () => {
+      if (outcome === "cancelled") throw new DOMException("Cancelled", "AbortError");
+      return diarizationSegments;
+    };
 
     const handlers = Object.create(IPCHandlers.prototype);
     Object.assign(handlers, {
@@ -107,12 +113,12 @@ const runMainDiarization = (
 
     handlers._startOrSkipDiarization(
       "diar-1",
-      "/nonexistent/meeting.pcm",
+      rawPcmPath ?? "/nonexistent/meeting.pcm",
       START_MS,
       mainSegments,
       win,
       null,
-      null,
+      outcome === "disabled" ? { enabled: false } : null,
       1,
       diarizedSource,
       0,
@@ -159,6 +165,27 @@ const liveWithEcho = [
     hasBleedEvidence: true,
   },
 ];
+
+for (const outcome of ["disabled", "skipped", "failed", "cancelled", "diarized"]) {
+  test(`${outcome} diarization releases only its own temporary capture`, async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ow-meeting-cleanup-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const rawPcmPath = path.join(dir, "ow-diarize-raw-1.pcm");
+    const otherMeeting = path.join(dir, "ow-diarize-raw-2.pcm");
+    fs.writeFileSync(rawPcmPath, Buffer.alloc(64));
+    fs.writeFileSync(otherMeeting, "keep");
+
+    const payload = await runMainDiarization(stripIds(liveWithEcho), { outcome, rawPcmPath });
+    assert.ok(payload.segments.length > 0);
+    assert.equal(
+      payload.segments.some((row) => row.speaker != null),
+      outcome === "diarized"
+    );
+    assert.equal(fs.existsSync(rawPcmPath), false);
+    assert.equal(fs.existsSync(`${rawPcmPath}.wav`), false);
+    assert.equal(fs.readFileSync(otherMeeting, "utf8"), "keep");
+  });
+}
 
 test("a bleed-flagged mic segment that duplicates system text never keeps its epoch timestamp", async () => {
   const payload = await runMainDiarization(stripIds(liveWithEcho));

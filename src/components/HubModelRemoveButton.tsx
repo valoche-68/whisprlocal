@@ -11,12 +11,14 @@ import { ConfirmDialog } from "./ui/dialog";
 export default function HubModelRemoveButton({
   kind,
   slot,
+  expectedIdentity,
   label,
   onRemoved,
   onError,
 }: {
   kind: HuggingFaceModelKind;
   slot: string;
+  expectedIdentity?: string;
   label: string;
   onRemoved: () => void;
   onError: (message: string) => void;
@@ -38,7 +40,8 @@ export default function HubModelRemoveButton({
               "model",
               kind === "whisper" ? "recognition" : kind,
               "remove",
-              slot
+              slot,
+              ...(expectedIdentity ? [expectedIdentity] : [])
             );
       if (!result || result.error || ("success" in result && !result.success)) {
         throw new Error(result?.error || t("accessibility.removeModel.failed"));

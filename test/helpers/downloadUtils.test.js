@@ -3,36 +3,14 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { EventEmitter } = require("events");
+const { EventEmitter, getEventListeners } = require("events");
 const { PassThrough } = require("stream");
 
-function createElectronMock(response) {
-  return {
-    app: { isReady: () => false },
-    session: { fromPartition: () => ({}) },
-    net: {
-      request() {
-        const request = new EventEmitter();
-        request.setHeader = () => {};
-        request.abort = () => {};
-        request.end = () => queueMicrotask(() => request.emit("response", response));
-        return request;
-      },
-    },
-  };
-}
-
-function loadWithNetFetch(fetchImpl) {
+function loadWithElectronMock(electron) {
   const electronPath = require.resolve("electron");
   const downloadUtilsPath = require.resolve("../../src/helpers/downloadUtils.js");
   const originalElectronCache = require.cache[electronPath];
-  require.cache[electronPath] = {
-    exports: {
-      app: { isReady: () => false },
-      net: { fetch: fetchImpl },
-      session: { fromPartition: () => ({ fetch: fetchImpl }) },
-    },
-  };
+  require.cache[electronPath] = { exports: electron };
   delete require.cache[downloadUtilsPath];
   return {
     downloadUtils: require(downloadUtilsPath),
@@ -41,6 +19,47 @@ function loadWithNetFetch(fetchImpl) {
       if (originalElectronCache) require.cache[electronPath] = originalElectronCache;
       else delete require.cache[electronPath];
     },
+  };
+}
+
+function loadWithNetFetch(fetchImpl) {
+  return loadWithElectronMock({
+    app: { isReady: () => false },
+    net: { fetch: fetchImpl },
+    session: { fromPartition: () => ({ fetch: fetchImpl }) },
+  });
+}
+
+function mockDownload(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "download-timeout-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const destination = path.join(dir, "model.bin");
+  const requests = [];
+  const sent = new EventEmitter();
+  function createRequest() {
+    const request = new EventEmitter();
+    request.headers = {};
+    request.setHeader = (key, value) => {
+      request.headers[key] = value;
+    };
+    request.abort = t.mock.fn();
+    request.end = () => {
+      requests.push(request);
+      sent.emit("request", request);
+    };
+    return request;
+  }
+  const { downloadUtils, restore } = loadWithElectronMock({
+    app: { isReady: () => false },
+    session: { fromPartition: () => ({}) },
+    net: { request: createRequest },
+  });
+  t.after(restore);
+  return {
+    ...downloadUtils,
+    destination,
+    requests,
+    nextRequest: () => new Promise((resolve) => sent.once("request", resolve)),
   };
 }
 
@@ -99,25 +118,101 @@ test("fetchJson forwards caller init and keeps the User-Agent alongside caller h
   });
 });
 
-test("downloadFile waits for a cancelled write stream to close before removing its temp file", async () => {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "downloadUtils-test-"));
-  const destination = path.join(tempDir, "model.bin");
+test("downloadFile times out before headers and ignores a late response", async (t) => {
+  const { downloadFile, destination, nextRequest } = mockDownload(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const done = downloadFile("https://example.com/model", destination, {
+    timeout: 50,
+    maxRetries: 0,
+  });
+  const request = await nextRequest();
+  t.mock.timers.tick(50);
+  await assert.rejects(done, { code: "ETIMEDOUT" });
+  assert.equal(request.abort.mock.callCount(), 1);
+  const response = new PassThrough();
+  response.statusCode = 200;
+  response.headers = {};
+  request.emit("response", response);
+  response.end("late bytes");
+  await new Promise((resolve) => response.once("end", resolve));
+  assert.equal(response.listenerCount("data"), 0);
+  assert.equal(fs.existsSync(destination + ".tmp"), false);
+  assert.equal(fs.existsSync(destination), false);
+});
+
+test("native cancellation and deadlines interrupt pending downloads without retrying", async (t) => {
+  const { downloadFile, destination, nextRequest, requests } = mockDownload(t);
+  for (const timeout of [false, true]) {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const done = downloadFile("https://example.com/model", destination, { signal });
+    const request = await nextRequest();
+    controller.abort(timeout ? new DOMException("Deadline expired", "TimeoutError") : undefined);
+    await assert.rejects(done, timeout ? { code: "TIMEOUT" } : { isAbort: true });
+    assert.equal(request.abort.mock.callCount(), 1);
+    assert.equal(getEventListeners(signal, "abort").length, 0);
+  }
+  assert.equal(requests.length, 2);
+});
+
+test("a timeout retries from the partial file and progress renews the stall timer", async (t) => {
+  const { downloadFile, destination, nextRequest } = mockDownload(t);
+  const { signal } = new AbortController();
+  fs.writeFileSync(destination + ".tmp", "a");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const done = downloadFile("https://example.com/model", destination, { signal, maxRetries: 1 });
+  const first = await nextRequest();
+  t.mock.timers.tick(30_000);
+  await new Promise(setImmediate);
+  assert.equal(first.abort.mock.callCount(), 1);
+  const retry = nextRequest();
+  t.mock.timers.tick(1000);
+  const second = await retry;
+  assert.equal(second.headers.Range, "bytes=1-");
+  const response = new PassThrough();
+  response.statusCode = 206;
+  response.headers = { "content-range": "bytes 1-2/3" };
+  second.emit("response", response);
+  t.mock.timers.tick(20_000);
+  response.write("b");
+  t.mock.timers.tick(20_000);
+  response.end("c");
+  await done;
+  assert.equal(fs.readFileSync(destination, "utf8"), "abc");
+  assert.equal(getEventListeners(signal, "abort").length, 0);
+  t.mock.timers.tick(30_000);
+  assert.equal(second.abort.mock.callCount(), 0);
+});
+
+test("manager cancellation during retry delay stops the retry and clears the partial file", async (t) => {
+  const { downloadFile, createDownloadSignal, destination, nextRequest, requests } =
+    mockDownload(t);
+  const { signal, abort } = createDownloadSignal();
+  fs.writeFileSync(destination + ".tmp", "a");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const done = downloadFile("https://example.com/model", destination, { signal });
+  const request = await nextRequest();
+  request.emit("error", Object.assign(new Error("Connection reset"), { code: "ECONNRESET" }));
+  await new Promise(setImmediate);
+  abort();
+  await assert.rejects(done, { isAbort: true });
+  assert.equal(requests.length, 1);
+  assert.equal(signal.onAbort, null);
+  assert.equal(fs.existsSync(destination + ".tmp"), false);
+});
+
+test("downloadFile waits for a cancelled write stream to close before removing its temp file", async (t) => {
+  const { createDownloadSignal, downloadFile, destination, nextRequest } = mockDownload(t);
   const response = new PassThrough();
   response.statusCode = 200;
   response.headers = {};
 
-  const electronPath = require.resolve("electron");
-  const downloadUtilsPath = require.resolve("../../src/helpers/downloadUtils.js");
-  const originalElectronCache = require.cache[electronPath];
   const originalCreateWriteStream = fs.createWriteStream;
   let releaseOpen;
   const openGate = new Promise((resolve) => (releaseOpen = resolve));
   let onOpenStarted;
   const openStarted = new Promise((resolve) => (onOpenStarted = resolve));
   const order = [];
-
-  require.cache[electronPath] = { exports: createElectronMock(response) };
-  delete require.cache[downloadUtilsPath];
 
   fs.createWriteStream = (filePath, options) => {
     const stream = originalCreateWriteStream(filePath, {
@@ -138,7 +233,6 @@ test("downloadFile waits for a cancelled write stream to close before removing i
   };
 
   try {
-    const { createDownloadSignal, downloadFile } = require(downloadUtilsPath);
     const { signal, abort } = createDownloadSignal();
     let settled = null;
     const done = downloadFile("https://example.com/model.bin", destination, {
@@ -152,6 +246,8 @@ test("downloadFile waits for a cancelled write stream to close before removing i
       }
     );
 
+    const request = await nextRequest();
+    request.emit("response", response);
     await openStarted;
     abort();
     for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
@@ -171,9 +267,5 @@ test("downloadFile waits for a cancelled write stream to close before removing i
   } finally {
     fs.createWriteStream = originalCreateWriteStream;
     releaseOpen();
-    delete require.cache[downloadUtilsPath];
-    if (originalElectronCache) require.cache[electronPath] = originalElectronCache;
-    else delete require.cache[electronPath];
-    fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });

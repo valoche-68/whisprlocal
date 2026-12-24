@@ -1440,10 +1440,11 @@ class IPCHandlers {
     const { audioRetentionDays, transcriptRetentionDays } = this._retentionSettings;
     try {
       if (transcriptRetentionDays > 0) {
-        const { ids, analyticsPurged } =
-          this.databaseManager.deleteTranscriptionsExpiredBefore(transcriptRetentionDays);
+        const { ids, analyticsPurged } = this.databaseManager.deleteTranscriptionsExpiredBefore(
+          transcriptRetentionDays,
+          (expired) => this.audioStorageManager.deleteAudioForTranscriptions(expired)
+        );
         for (const id of ids) {
-          this.audioStorageManager.deleteAudio(id);
           broadcastToWindows("transcription-deleted", { id });
         }
         if (analyticsPurged > 0) broadcastToWindows("analytics-changed");
@@ -3346,17 +3347,17 @@ class IPCHandlers {
     );
 
     ipcMain.handle("db-clear-transcriptions", async (event) => {
-      const result = this.databaseManager.clearTranscriptions();
-      if (result?.success) {
-        // Only the cleared history's recordings: another account's stay.
-        this.audioStorageManager.deleteAudioForTranscriptions(result.ids);
-        setImmediate(() => {
-          broadcastToWindows("transcriptions-cleared", {
-            cleared: result.cleared,
-          });
-          broadcastToWindows("analytics-changed");
-        });
-      }
+      const result = this.databaseManager.clearTranscriptions((ids) =>
+        this.audioStorageManager.deleteAudioForTranscriptions(ids)
+      );
+      setImmediate(() => {
+        if (result.success) {
+          broadcastToWindows("transcriptions-cleared", { cleared: result.cleared });
+        } else {
+          for (const id of result.ids) broadcastToWindows("transcription-deleted", { id });
+        }
+        broadcastToWindows("analytics-changed");
+      });
       return { success: result.success, cleared: result.cleared };
     });
 
@@ -3367,7 +3368,9 @@ class IPCHandlers {
     // Audio storage handlers
     ipcMain.handle("save-transcription-audio", async (event, id, audioBuffer, metadata) => {
       const transcription = this.databaseManager.getTranscriptionById(id);
-      const timestamp = transcription?.timestamp || null;
+      // Recording data may arrive after the user cleared the history.
+      if (!transcription || transcription.deleted_at) return { success: false };
+      const timestamp = transcription.timestamp || null;
       const result = this.audioStorageManager.saveAudio(id, Buffer.from(audioBuffer), timestamp);
       if (result.success) {
         this.databaseManager.updateTranscriptionAudio(id, {
@@ -3424,7 +3427,9 @@ class IPCHandlers {
     ipcMain.handle("get-audio-buffer", async (event, id) => {
       if (!this.databaseManager.getTranscriptionById(id)) return null;
       const buffer = this.audioStorageManager.getAudioBuffer(id);
-      return buffer ? buffer.buffer : null;
+      if (!buffer) return null;
+      if (buffer.byteLength === buffer.buffer.byteLength) return buffer.buffer;
+      return buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
     });
 
     ipcMain.handle("delete-transcription-audio", async (event, id) => {
@@ -3468,19 +3473,15 @@ class IPCHandlers {
 
     ipcMain.handle("delete-all-audio", async () => {
       // Another account's recordings stay, as with Clear history.
-      const result = this.audioStorageManager.deleteAllAudio({
+      const { deleted, failedIds } = this.audioStorageManager.deleteAllAudio({
         exceptTranscriptionIds: this.databaseManager.getOtherAccountTranscriptionIds(),
       });
-      try {
-        this.databaseManager.clearAudioFlags(this.databaseManager.getTranscriptionIdsWithAudio());
-      } catch (error) {
-        debugLogger.error(
-          "Failed to clear audio flags after delete-all",
-          { error: error.message },
-          "audio-storage"
-        );
-      }
-      return result;
+      const failed = new Set(failedIds);
+      const cleared = this.databaseManager
+        .getTranscriptionIdsWithAudio()
+        .filter((id) => !failed.has(String(id)));
+      this.databaseManager.clearAudioFlags(cleared);
+      return { deleted, failed: failed.size };
     });
 
     ipcMain.handle("get-transcription-by-id", async (event, id) => {
@@ -6561,7 +6562,8 @@ class IPCHandlers {
 
       // Delete audio files
       try {
-        this.audioStorageManager.deleteAllAudio();
+        const { failedIds } = this.audioStorageManager.deleteAllAudio();
+        if (failedIds.length) errors.push(`Audio delete: ${failedIds.length} recordings remain`);
       } catch (e) {
         errors.push(`Audio delete: ${e.message}`);
       }
@@ -10381,6 +10383,12 @@ class IPCHandlers {
         });
       };
 
+      const lastTextBySource = (meetingLocalBuffers.lastText ??= { mic: "", system: "" });
+      const reportChunkError = (message) => {
+        if (meetingLocalWin && !meetingLocalWin.isDestroyed()) {
+          meetingLocalWin.webContents.send("meeting-transcription-error", message);
+        }
+      };
       try {
         // Chunks belong to the meeting's lease, so a token rotation can't refuse
         // one and end the meeting while its verdict is still being re-resolved.
@@ -10392,8 +10400,17 @@ class IPCHandlers {
         if (this._audioFeaturePolicy.activeFailure("meeting")) return false;
         assertMeetingAllowed();
 
-        if (result?.success && result.text?.trim()) {
-          const lastTextBySource = (meetingLocalBuffers.lastText ??= { mic: "", system: "" });
+        if (!result?.success) {
+          lastTextBySource[source] = "";
+          if (result?.code === "TRANSCRIPTION_CANCELLED") return false;
+          const error = localTranscriptionFailure(result ?? {});
+          if (error.code === "NO_SPEECH_DETECTED") return true;
+          throw error;
+        }
+        if (result.warning === "truncated") {
+          reportChunkError(i18nMain.t("hooks.audioRecording.partialTranscription.description"));
+        }
+        if (result.text?.trim()) {
           const deduped =
             chunk.overlapMs > 0 && typeof deduplicateChunkSeam === "function"
               ? deduplicateChunkSeam(lastTextBySource[source], result.text, {
@@ -10529,19 +10546,19 @@ class IPCHandlers {
         }
         return true;
       } catch (error) {
+        lastTextBySource[source] = "";
+        // A revocation already stopped the meeting and delivered its reason.
+        if (lease?.signal.aborted || error.name === "AbortError") return false;
         debugLogger.error("Local meeting transcription chunk failed", {
           source,
           error: error.message,
         });
-        // The revocation that cut it off has already stopped the meeting, with its reason.
-        if (lease?.signal.aborted) return false;
-        if (meetingLocalWin && !meetingLocalWin.isDestroyed()) {
-          meetingLocalWin.webContents.send(
-            "meeting-transcription-error",
-            isLocalModelPolicyRefusal(error) ? error.code : error.message
-          );
+        if (isLocalModelPolicyRefusal(error)) {
+          reportChunkError(error.code);
+          this._stopMeetingForPolicy?.(error.code);
+        } else {
+          reportChunkError(error.messageKey ? i18nMain.t(error.messageKey) : error.message);
         }
-        if (isLocalModelPolicyRefusal(error)) this._stopMeetingForPolicy?.(error.code);
       }
       return false;
     };
@@ -13653,6 +13670,8 @@ class IPCHandlers {
     const reconciledSpeakers = new Set();
     const usedLiveSpeakers = new Set();
     const noteMappings = new Map();
+    const mappingChanges = [];
+    const matchedMappings = new Set();
 
     const liveEntries = Object.entries(liveSpeakerState)
       .map(([speakerId, data]) => ({
@@ -13694,43 +13713,64 @@ class IPCHandlers {
       usedLiveSpeakers.add(bestEntry.speakerId);
       reconciledSpeakers.add(mappedId);
 
-      let displayName = bestEntry.displayName;
-      let profileId = bestEntry.profileId;
-
-      if (bestEntry.noteId) {
-        const liveMapping = getMappingsForNote(bestEntry.noteId).find(
-          (mapping) => mapping.speaker_id === bestEntry.speakerId
-        );
-        if (liveMapping) {
-          displayName = liveMapping.display_name || displayName;
-          profileId = liveMapping.profile_id ?? profileId;
-          this.databaseManager.setSpeakerMapping(
-            bestEntry.noteId,
-            mappedId,
-            profileId,
-            displayName
-          );
-          // Live and offline ids share one namespace now, so they often match —
-          // removing the "old" row would delete the mapping just written.
-          if (bestEntry.speakerId !== mappedId) {
-            this.databaseManager.removeSpeakerMapping(bestEntry.noteId, bestEntry.speakerId);
-          }
-        } else if (displayName) {
-          this.databaseManager.setSpeakerMapping(
-            bestEntry.noteId,
-            mappedId,
-            profileId,
-            displayName
-          );
-        }
-      } else if (fallbackNoteId != null && profileId != null && displayName) {
-        this.databaseManager?.setSpeakerMapping?.(fallbackNoteId, mappedId, profileId, displayName);
+      const noteId = bestEntry.noteId ?? fallbackNoteId;
+      const liveMapping =
+        bestEntry.noteId != null
+          ? getMappingsForNote(bestEntry.noteId).find(
+              (mapping) => mapping.speaker_id === bestEntry.speakerId
+            )
+          : null;
+      const displayName = liveMapping?.display_name || bestEntry.displayName;
+      const profileId = liveMapping ? liveMapping.profile_id : bestEntry.profileId;
+      if (noteId != null && displayName && (bestEntry.noteId != null || profileId != null)) {
+        if (liveMapping) matchedMappings.add(liveMapping);
+        mappingChanges.push({
+          noteId,
+          oldId: liveMapping?.speaker_id,
+          mappedId,
+          profileId,
+          displayName,
+        });
       }
 
-      this._applySpeakerName(enrichedSegments, mappedId, displayName);
       if (displayName) {
         namedVoices.set(bestEntry.speakerId, { speaker: mappedId, name: displayName });
       }
+    }
+    // Live and final ids share a namespace. Read every name before changing any
+    // row, then retire the old ids together so a swap cannot erase a new name.
+    if (mappingChanges.length) {
+      for (const { noteId, mappedId, profileId, displayName } of mappingChanges) {
+        const existing = getMappingsForNote(noteId).find((row) => row.speaker_id === mappedId);
+        if (
+          existing &&
+          !matchedMappings.has(existing) &&
+          (existing.display_name !== displayName || existing.profile_id !== profileId)
+        ) {
+          // Keep the live transcript instead of overwriting an unpaired name.
+          throw new Error("Cannot replace an unmatched speaker mapping");
+        }
+      }
+      this.databaseManager.db.transaction(() => {
+        for (const { noteId, oldId, mappedId } of mappingChanges) {
+          if (oldId != null && oldId !== mappedId) {
+            const result = this.databaseManager.removeSpeakerMapping(noteId, oldId);
+            if (result?.success === false) throw new Error("Speaker mapping removal failed");
+          }
+        }
+        for (const { noteId, mappedId, profileId, displayName } of mappingChanges) {
+          const result = this.databaseManager.setSpeakerMapping(
+            noteId,
+            mappedId,
+            profileId,
+            displayName
+          );
+          if (result?.success === false) throw new Error(result.error || "Speaker mapping failed");
+        }
+      })();
+    }
+    for (const { speaker, name } of namedVoices.values()) {
+      this._applySpeakerName(enrichedSegments, speaker, name);
     }
     return namedVoices;
   }
@@ -13928,29 +13968,28 @@ class IPCHandlers {
           .filter((_, index) => !isEchoDuplicate(index)),
       });
 
-    const diarizationEnabled = (sessionConfig?.enabled ?? this.speakerDiarizationEnabled) !== false;
-
-    if (!diarizationEnabled || !this.diarizationManager?.isAvailable() || !rawPcmPath) {
-      sendUndiarized();
-      return;
-    }
-
-    const fs = require("fs");
-
-    const speakerCap = this._resolveSpeakerCap({ sessionConfig, noteId, diarizedSource });
-    // Reserved before the async work so a "record more" started while this runs
-    // numbers its speakers past every cluster the result can name. With no count
-    // the cap is settled after clustering, and it never exceeds MAX_SPEAKER_COUNT - 1.
-    if (noteId != null) {
-      this._diarizationSpeakerReservations.set(sessionId, {
-        noteId,
-        ceiling: speakerIndexBase + (speakerCap ?? MAX_SPEAKER_COUNT - 1),
-      });
-    }
-
     (async () => {
       let tmpWav = null;
       try {
+        // The chosen capture belongs to this task even if the user disabled
+        // speaker identification mid-meeting or the diarizer is unavailable.
+        const enabled = (sessionConfig?.enabled ?? this.speakerDiarizationEnabled) !== false;
+        if (!enabled || !rawPcmPath || !this.diarizationManager?.isAvailable()) {
+          sendUndiarized();
+          return;
+        }
+
+        const speakerCap = this._resolveSpeakerCap({ sessionConfig, noteId, diarizedSource });
+        // Reserved before the first await so a "record more" started while this runs
+        // numbers its speakers past every cluster the result can name. With no count
+        // the cap is settled after clustering, and it never exceeds MAX_SPEAKER_COUNT - 1.
+        if (noteId != null) {
+          this._diarizationSpeakerReservations.set(sessionId, {
+            noteId,
+            ceiling: speakerIndexBase + (speakerCap ?? MAX_SPEAKER_COUNT - 1),
+          });
+        }
+
         tmpWav = await this.diarizationManager.convertRawPcmToWav(rawPcmPath, 24000);
         const {
           resolveClusterThreshold,
@@ -14155,13 +14194,15 @@ class IPCHandlers {
         // failed run falls back to the skip result rather than an empty one.
         sendUndiarized();
       } finally {
-        try {
-          fs.unlinkSync(rawPcmPath);
-        } catch (_) {}
-        if (tmpWav) {
+        for (const temporaryFile of [rawPcmPath, tmpWav]) {
+          if (!temporaryFile) continue;
           try {
-            fs.unlinkSync(tmpWav);
-          } catch (_) {}
+            fs.unlinkSync(temporaryFile);
+          } catch (error) {
+            if (error.code !== "ENOENT") {
+              debugLogger.warn("Could not remove temporary meeting audio", { code: error.code });
+            }
+          }
         }
       }
     })();

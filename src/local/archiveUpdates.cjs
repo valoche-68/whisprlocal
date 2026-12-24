@@ -60,25 +60,32 @@ async function downloadVerified(fetch, info, format, dir, progress = () => {}) {
   let count = 0;
   const handle = await fs.open(part, "w", 0o600);
   try {
-    for await (const chunk of response.body) {
-      count += chunk.length;
-      if (count > 8 * 1024 ** 3) throw new Error("Update too large");
-      hash.update(chunk);
-      await handle.write(chunk);
-      progress({
-        percent: asset.size ? (count / asset.size) * 100 : 0,
-        transferred: count,
-        total: asset.size || count,
-      });
+    try {
+      for await (const chunk of response.body) {
+        if (count + chunk.length > 8 * 1024 ** 3) throw new Error("Update too large");
+        let offset = 0;
+        while (offset < chunk.length) {
+          const { bytesWritten } = await handle.write(chunk, offset, chunk.length - offset);
+          if (!bytesWritten) throw new Error("Could not write update to disk");
+          offset += bytesWritten;
+        }
+        count += chunk.length;
+        hash.update(chunk);
+        progress({
+          percent: asset.size ? (count / asset.size) * 100 : 0,
+          transferred: count,
+          total: asset.size || count,
+        });
+      }
+      if (hash.digest("hex") !== digest.toLowerCase()) throw new Error("Update checksum mismatch");
+    } finally {
+      await handle.close();
     }
-    if (hash.digest("hex") !== digest.toLowerCase()) throw new Error("Update checksum mismatch");
+    await fs.rename(part, destination);
   } catch (e) {
-    await handle.close();
     await fs.rm(part, { force: true });
     throw e;
   }
-  await handle.close();
-  await fs.rename(part, destination);
   return destination;
 }
 function safeEntry(entry) {

@@ -565,7 +565,7 @@ function parseRepoFiles(raw, whisperModels = {}, installedSizes = new Set()) {
       sizeBytes,
       sha256: sha256 && SHA256.test(sha256) ? sha256 : null,
       slot: reason === "variant" ? null : slot,
-      installed: Boolean(slot && installedSizes.has(slot)),
+      installed: reason === null && Boolean(slot && installedSizes.has(slot)),
       downloadable: reason === null,
       reason,
     });

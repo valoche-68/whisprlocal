@@ -1,4 +1,4 @@
-const { EventEmitter } = require("node:events");
+const { EventEmitter, once } = require("node:events");
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFile, spawn } = require("node:child_process");
@@ -47,13 +47,13 @@ class LinuxUpdateBackend extends EventEmitter {
     super();
     this.autoInstallOnAppQuit = false;
     this.isApplying = false;
+    this.isDownloading = false;
+    this.pendingCheck = null;
     app.on("before-quit", () => {
       if (this.autoInstallOnAppQuit && this.staged && this.isManaged && !this.isApplying) {
-        try {
-          this.launchApplier({ relaunch: false });
-        } catch (err) {
+        this.launchApplier({ relaunch: false }).catch((err) => {
           if (this.listenerCount("error") > 0) this.emit("error", err);
-        }
+        });
       }
     });
     try {
@@ -67,41 +67,56 @@ class LinuxUpdateBackend extends EventEmitter {
   }
   setFeedURL() {}
   async checkForUpdates() {
+    // Keep the offer and its release notes tied to the file the user can install.
+    if (!this.isDownloading && !this.staged) {
+      this.pendingCheck ??= this.fetchLatestRelease().finally(() => {
+        this.pendingCheck = null;
+      });
+      await this.pendingCheck;
+    }
+    return this.info
+      ? { isUpdateAvailable: true, updateInfo: this.info }
+      : { isUpdateAvailable: false };
+  }
+  async fetchLatestRelease() {
     this.emit("checking-for-update");
+    let info;
     try {
-      this.info = await updates.releaseInfo(net.fetch.bind(net), app.getVersion());
-      if (this.info) {
-        this.emit("update-available", this.info);
-        return { isUpdateAvailable: true, updateInfo: this.info };
-      }
-      this.emit("update-not-available");
-      return { isUpdateAvailable: false };
+      info = await updates.releaseInfo(net.fetch.bind(net), app.getVersion());
     } catch (e) {
+      if (this.isDownloading || this.staged) return;
       this.emit("error", e);
       throw e;
     }
+    // A transfer of the earlier offer may have started while this check was in flight.
+    if (this.isDownloading || this.staged) return;
+    this.info = info;
+    if (info) this.emit("update-available", info);
+    else this.emit("update-not-available");
   }
   async downloadUpdate() {
-    if (!this.info) throw new Error("Check for updates first");
+    if (this.staged) return;
+    if (this.isDownloading) throw new Error("Update download already in progress");
+    const info = this.info;
+    if (!info) throw new Error("Check for updates first");
     if (!this.isManaged && !this.deb)
-      throw new Error(
-        "Install this archive with scripts/whisprlocal/install.sh to enable managed updates"
-      );
+      throw new Error("Install this archive with resources/install.sh to enable managed updates");
+    this.isDownloading = true;
     try {
       const file = await updates.downloadVerified(
         net.fetch.bind(net),
-        this.info,
+        info,
         this.deb ? "deb" : "tar.gz",
         path.join(app.getPath("userData"), "updates"),
         (p) => this.emit("download-progress", p)
       );
-      this.staged = this.deb
-        ? file
-        : await updates.stageArchive(file, this.base, this.info.version);
-      this.emit("update-downloaded", this.info);
+      this.staged = this.deb ? file : await updates.stageArchive(file, this.base, info.version);
+      this.emit("update-downloaded", info);
     } catch (e) {
       this.emit("error", e);
       throw e;
+    } finally {
+      this.isDownloading = false;
     }
   }
   quitAndInstall(_isSilent = false, isForceRunAfter = true) {
@@ -143,11 +158,10 @@ class LinuxUpdateBackend extends EventEmitter {
       });
     }
     if (!this.isManaged) throw new Error("This installation does not support automatic updates");
-    this.launchApplier({ relaunch: shouldRelaunch });
-    app.quit();
+    return this.launchApplier({ relaunch: shouldRelaunch }).then(() => app.quit());
   }
-  launchApplier({ relaunch = true } = {}) {
-    if (this.isApplying) return;
+  async launchApplier({ relaunch = true } = {}) {
+    if (this.isApplying) throw new Error("Update installation already in progress");
     this.isApplying = true;
     try {
       const args = [path.join(__dirname, "applyUpdate.cjs")];
@@ -158,6 +172,8 @@ class LinuxUpdateBackend extends EventEmitter {
         detached: true,
         stdio: "ignore",
       });
+      // spawn() also reports failures asynchronously via the child's error event.
+      await once(child, "spawn");
       child.unref();
     } catch (err) {
       this.isApplying = false;

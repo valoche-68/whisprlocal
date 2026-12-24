@@ -1363,16 +1363,22 @@ export default function SettingsPage({
   const [audioStorageUsage, setAudioStorageUsage] = useState<{
     fileCount: number;
     totalBytes: number;
-  }>({ fileCount: 0, totalBytes: 0 });
+  } | null>();
 
   useEffect(() => {
     if (activeSection !== "privacyData") return;
+    let active = true;
     window.electronAPI
       ?.getAudioStorageUsage?.()
       .then((usage: { fileCount: number; totalBytes: number }) => {
-        if (usage) setAudioStorageUsage(usage);
+        if (active) setAudioStorageUsage(usage);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setAudioStorageUsage(null);
+      });
+    return () => {
+      active = false;
+    };
   }, [activeSection]);
 
   // Lazy keep-alive: mount AI sections only after the user has visited them once,
@@ -1390,15 +1396,36 @@ export default function SettingsPage({
     setHasMountedLlms(true);
   }
 
-  const handleClearAllAudio = async () => {
+  const describeAudioStorage = () => {
+    if (audioStorageUsage === undefined) return t("common.loading");
+    if (audioStorageUsage === null) return t("settingsPage.privacy.audioStorageUnavailable");
+    if (!audioStorageUsage.fileCount) return t("settingsPage.privacy.audioStorageHistoryEmpty");
+    return t("settingsPage.privacy.audioStorageHistoryFiles", {
+      count: audioStorageUsage.fileCount,
+      size: formatBytes(audioStorageUsage.totalBytes),
+    });
+  };
+
+  const handleClearAllAudio = () => {
     if (!window.electronAPI?.deleteAllAudio) return;
-    try {
-      await window.electronAPI.deleteAllAudio();
-      setAudioStorageUsage({ fileCount: 0, totalBytes: 0 });
-      toast({ title: t("settingsPage.privacy.clearHistoryAudio"), variant: "default" });
-    } catch {
-      // silent fail
-    }
+    showConfirmDialog({
+      title: t("settingsPage.privacy.clearHistoryAudio"),
+      description: t("settingsPage.privacy.clearAllAudioConfirm"),
+      variant: "destructive",
+      onConfirm: async () => {
+        try {
+          const result = await window.electronAPI.deleteAllAudio();
+          setAudioStorageUsage(await window.electronAPI.getAudioStorageUsage());
+          if (!result.failed) {
+            toast({ title: t("settingsPage.privacy.audioCleared"), variant: "success" });
+            return;
+          }
+        } catch {
+          // Keep the last known usage if the directory could not be read.
+        }
+        toast({ title: t("settingsPage.privacy.audioClearFailed"), variant: "destructive" });
+      },
+    });
   };
 
   // Wayland paste tool status for diagnostics.
@@ -3476,20 +3503,13 @@ EOF`,
                 <SettingsPanelRow>
                   <SettingsRow
                     label={t("settingsPage.privacy.audioStorageUsage")}
-                    description={
-                      audioStorageUsage.fileCount > 0
-                        ? t("settingsPage.privacy.audioStorageHistoryFiles", {
-                            count: audioStorageUsage.fileCount,
-                            size: formatBytes(audioStorageUsage.totalBytes),
-                          })
-                        : t("settingsPage.privacy.audioStorageHistoryEmpty")
-                    }
+                    description={describeAudioStorage()}
                   >
                     <Button
                       variant="outline"
                       size="sm"
                       className="h-7 text-xs"
-                      disabled={audioStorageUsage.fileCount === 0}
+                      disabled={!audioStorageUsage?.fileCount}
                       onClick={handleClearAllAudio}
                     >
                       {t("settingsPage.privacy.clearHistoryAudio")}

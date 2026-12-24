@@ -15,6 +15,7 @@ import {
 import { ArrowLeft, Check, Download, ExternalLink, Loader2, Search, X } from "./icons";
 import { cn } from "./lib/utils";
 import { LOCAL_MODELS_CHANGED_EVENT } from "../hooks/useModelDownload";
+import { IMPORTED_LOCAL_PROVIDER_ID, isImportedLocalModelId } from "../models/importedLocalModel";
 import { WHISPER_MODEL_INFO } from "../models/ModelRegistry";
 import { LOCAL_MODEL_REFUSAL_MESSAGE_KEYS } from "../stores/policyRules";
 import { openExternalLink } from "../utils/externalLinks";
@@ -43,6 +44,38 @@ const hasParameters = (kind: HuggingFaceModelKind) => kind === "translation" || 
 /** Files the main process said can be installed (or already are) for this category. */
 function compatibleFiles(listing: HuggingFaceModelFilesResult | null | undefined) {
   return (listing?.files ?? []).filter((file) => file.downloadable || file.installed);
+}
+
+// Reconcile cached Hub pages locally without repeating searches or losing pagination.
+async function installedSlots(kind: HuggingFaceModelKind): Promise<Set<string> | null> {
+  const api = window.electronAPI;
+  if (kind === "whisper") {
+    const result = await api?.listWhisperModels?.();
+    if (!result?.success) return null;
+    return new Set(result.models.filter((model) => model.downloaded).map((model) => model.model));
+  }
+  if (kind === "language") {
+    const models = await api?.modelGetAll?.();
+    if (!Array.isArray(models)) return null;
+    return new Set(
+      models
+        .filter((model) => model.isDownloaded && isImportedLocalModelId(model.id))
+        .map((model) => model.id.slice(IMPORTED_LOCAL_PROVIDER_ID.length + 1))
+    );
+  }
+  const result = await api?.accessibilityAction?.("models");
+  if (!result || result.error) return null;
+  const inventory = result.data as
+    Record<string, { installed: boolean; id: string; fileIdentity?: string }[]> | undefined;
+  const models = inventory?.[kind === "voice" ? "voices" : "translation"];
+  if (!Array.isArray(models)) return null;
+  const slots = new Set<string>();
+  for (const model of models) {
+    if (!model.installed) continue;
+    slots.add(model.id);
+    if (model.fileIdentity) slots.add(`${model.id}:${model.fileIdentity}`);
+  }
+  return slots;
 }
 
 function parameterBucket(count: number | null | undefined): HuggingFaceModelParameters | null {
@@ -134,6 +167,9 @@ export interface HuggingFaceModelFile {
   downloadable: boolean;
   installed: boolean;
   slot?: string | null;
+  /** After removing a verified legacy translator, its old name may belong to another import. */
+  downloadSlot?: string;
+  legacyIdentity?: string;
   reason?: string | null;
   sizeBytes?: number | null;
   language?: string | null;
@@ -553,7 +589,7 @@ function DownloadProgressBanner({
   );
 }
 
-type Message = { kind: "error" | "success"; text: string };
+type Message = { kind: "error" | "success"; text: string; slot?: string };
 
 /** Where a download comes from: a listing's repository, pinned to its revision when known. */
 type DownloadSource = { repo: string; revision?: string };
@@ -628,6 +664,7 @@ export default function HuggingFaceWhisperBrowser({
   const [message, setMessage] = useState<Message | null>(null);
   const mounted = useRef(true);
   const requestId = useRef(0);
+  const inventoryRequest = useRef(0);
   const loadedOnce = useRef(false);
   const prevKind = useRef(kind);
   const submittedSearchRef = useRef<SearchCriteria | null>(null);
@@ -1167,45 +1204,32 @@ export default function HuggingFaceWhisperBrowser({
     void runSearch(query, sort, next);
   };
 
-  const reconcileInstalled = useCallback(
+  const updateCachedFiles = useCallback(
     (
-      job: Pick<HuggingFaceDownloadJob, "repo" | "path" | "revision">,
-      result: HuggingFaceModelDownloadResult
+      update: (file: HuggingFaceModelFile, repo?: string, revision?: string) => HuggingFaceModelFile
     ) => {
-      const completedRepo = job.repo || result.source?.repo;
-      const completedPath = job.path || result.source?.path;
-      const completedRevision = job.revision;
-      if (!completedRepo && !result.model) return;
-
-      const markInstalled = (
+      // An install or removal invalidates an older inventory read still in flight.
+      inventoryRequest.current += 1;
+      const updateListing = (
         current: HuggingFaceModelFilesResult | null | undefined,
         fallbackRepo?: string
       ) => {
         if (!current?.files) return current;
-        const currentRepo = current.repo ?? fallbackRepo;
-        const sameRepo =
-          Boolean(completedRepo) &&
-          currentRepo === completedRepo &&
-          (!completedRevision || !current.revision || current.revision === completedRevision);
         let changed = false;
         const nextFiles = current.files.map((entry) => {
-          const matchesPath = sameRepo && Boolean(completedPath) && entry.path === completedPath;
-          const matchesSlot = Boolean(entry.slot && result.model && entry.slot === result.model);
-          if ((matchesPath || matchesSlot) && !entry.installed) {
-            changed = true;
-            return { ...entry, installed: true };
-          }
-          return entry;
+          const next = update(entry, current.repo ?? fallbackRepo, current.revision);
+          if (next !== entry) changed = true;
+          return next;
         });
         return changed ? { ...current, files: nextFiles } : current;
       };
 
-      setListing((current) => markInstalled(current) ?? null);
+      setListing((current) => updateListing(current) ?? null);
       setRepos((current) =>
         current
           ? current.map((entry) => {
               if (!entry.listing) return entry;
-              const nextListing = markInstalled(entry.listing, entry.id);
+              const nextListing = updateListing(entry.listing, entry.id);
               return nextListing === entry.listing ? entry : { ...entry, listing: nextListing };
             })
           : current
@@ -1213,6 +1237,39 @@ export default function HuggingFaceWhisperBrowser({
     },
     []
   );
+
+  useEffect(() => {
+    if (!bridge || !open) return;
+    const refresh = () => {
+      if (!reposRef.current) return;
+      const id = ++inventoryRequest.current;
+      void installedSlots(kind)
+        .then((slots) => {
+          if (!slots || id !== inventoryRequest.current) return;
+          updateCachedFiles((file) => {
+            if (!file.slot || (!file.downloadable && !file.installed)) return file;
+            const key = file.legacyIdentity ? `${file.slot}:${file.legacyIdentity}` : file.slot;
+            const slot = slots.has(key) ? file.slot : (file.downloadSlot ?? file.slot);
+            const installed = slots.has(slot);
+            return installed === file.installed && slot === file.slot
+              ? file
+              : { ...file, slot, installed, legacyIdentity: undefined };
+          });
+          setMessage((current) => (current?.slot && !slots.has(current.slot) ? null : current));
+        })
+        .catch(() => {
+          // A failed inventory read says nothing about which files are installed.
+        });
+    };
+    refresh();
+    window.addEventListener(LOCAL_MODELS_CHANGED_EVENT, refresh);
+    window.addEventListener("openwhispr-models-cleared", refresh);
+    return () => {
+      inventoryRequest.current += 1;
+      window.removeEventListener(LOCAL_MODELS_CHANGED_EVENT, refresh);
+      window.removeEventListener("openwhispr-models-cleared", refresh);
+    };
+  }, [bridge, kind, open, updateCachedFiles]);
 
   const applyCompletion = useCallback(
     (
@@ -1224,14 +1281,26 @@ export default function HuggingFaceWhisperBrowser({
       if (result?.success && installedId) {
         if (announcesModels) window.dispatchEvent(new Event(LOCAL_MODELS_CHANGED_EVENT));
         const name = (isWhisper && WHISPER_MODEL_INFO[installedId]?.name) || installedId;
+        const slot = kind === "language" ? result.fileName : installedId;
         setMessage({
           kind: "success",
+          slot,
           text: t("transcription.huggingFace.installed", {
             model: name,
             defaultValue: "{{model}} is ready to select.",
           }),
         });
-        reconcileInstalled(job, result);
+        updateCachedFiles((file, repo, revision) => {
+          if (!file.downloadable) return file;
+          const sameFile =
+            repo === (job.repo || result.source?.repo) &&
+            file.path === (job.path || result.source?.path) &&
+            (!job.revision || !revision || job.revision === revision);
+          if (!sameFile && !(slot && (file.slot === slot || file.downloadSlot === slot)))
+            return file;
+          // Reinstalling a legacy translator gives it a new digest-qualified filename.
+          return { ...file, installed: true, slot: slot ?? file.slot, legacyIdentity: undefined };
+        });
         onInstalled?.(installedId);
       } else {
         const fallback = error instanceof Error ? error.message : result?.error;
@@ -1241,7 +1310,7 @@ export default function HuggingFaceWhisperBrowser({
         });
       }
     },
-    [announcesModels, describeError, isWhisper, onInstalled, reconcileInstalled, t]
+    [announcesModels, describeError, isWhisper, kind, onInstalled, t, updateCachedFiles]
   );
 
   const handleDownloadStateRef = useRef<(state: HuggingFaceDownloadState) => void>(() => {});
@@ -1502,16 +1571,11 @@ export default function HuggingFaceWhisperBrowser({
   );
 
   const markRemoved = (slot: string) => {
-    const clearSlot = (current: HuggingFaceModelFilesResult | undefined) =>
-      current && {
-        ...current,
-        files: current.files?.map((file) =>
-          file.slot === slot ? { ...file, installed: false } : file
-        ),
-      };
-    setListing((current) => clearSlot(current ?? undefined) ?? null);
-    setRepos(
-      (current) => current?.map((repo) => ({ ...repo, listing: clearSlot(repo.listing) })) ?? null
+    setMessage((current) => (current?.slot === slot ? null : current));
+    updateCachedFiles((file) =>
+      file.slot === slot
+        ? { ...file, installed: false, slot: file.downloadSlot ?? slot, legacyIdentity: undefined }
+        : file
     );
   };
 
@@ -1800,7 +1864,7 @@ export default function HuggingFaceWhisperBrowser({
                           </span>
                         </button>
                         {only &&
-                          (only.installed ? (
+                          (only.installed && !onlyDownloading ? (
                             <span
                               className="inline-flex shrink-0 items-center gap-1 px-2 text-xs text-success"
                               data-testid={`${prefix}-repo-installed`}
@@ -1972,7 +2036,7 @@ export default function HuggingFaceWhisperBrowser({
                               </div>
                               {detail && <p className="truncate text-muted-foreground">{detail}</p>}
                             </div>
-                            {file.installed ? (
+                            {file.installed && !isDownloading ? (
                               <span className="inline-flex shrink-0 items-center gap-1 text-success">
                                 <Check size={12} />
                                 {t("transcription.huggingFace.installedBadge", {
@@ -2032,10 +2096,11 @@ export default function HuggingFaceWhisperBrowser({
                                 })}
                               </Button>
                             ) : null}
-                            {file.installed && file.slot && (
+                            {file.installed && file.downloadable && !isDownloading && file.slot && (
                               <HubModelRemoveButton
                                 kind={kind}
                                 slot={file.slot}
+                                expectedIdentity={file.legacyIdentity}
                                 label={slotName || file.path.split("/").pop() || file.path}
                                 onRemoved={() => markRemoved(file.slot!)}
                                 onError={(text) => setMessage({ kind: "error", text })}

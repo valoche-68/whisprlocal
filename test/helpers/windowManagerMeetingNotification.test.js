@@ -1070,8 +1070,9 @@ test("release preserves macOS stacking while Windows and Linux still blur", asyn
   }
 });
 
-test("failed calendar panel creation releases only its pending note session", async () => {
+test("failed calendar panel creation releases only its pending note session", async (t) => {
   const f = await navigationFixture();
+  t.after(() => f.manager.dismissMeetingNotification());
   const closed = [];
   f.manager.meetingDetectionEngine.abandonMeetingNote = (id) => closed.push(id);
   f.manager.createControlPanelWindow = async () => {
@@ -1085,8 +1086,9 @@ test("failed calendar panel creation releases only its pending note session", as
   assert.equal(f.manager._pendingMeetingNoteNavigation, null);
 });
 
-test("cancelled notification navigation releases its note session", async () => {
+test("cancelled notification navigation releases its note session", async (t) => {
   const f = await navigationFixture();
+  t.after(() => f.manager.dismissMeetingNotification());
   const closed = [];
   f.payload.noteSessionId = "notification-session";
   f.manager.meetingDetectionEngine.abandonMeetingNote = (id) => closed.push(id);
@@ -1128,8 +1130,9 @@ test("control panel reload releases note ownership without consuming initial nav
   assert.equal(closes, 2, "a failed reload has already replaced the document");
 });
 
-test("a queued or undelivered navigation keeps its note session pending", async () => {
+test("a queued or undelivered navigation keeps its note session pending", async (t) => {
   const f = await navigationFixture();
+  t.after(() => f.manager.dismissMeetingNotification());
   const { manager } = f;
   assert.equal(manager.isMeetingNoteNavigationPending(undefined), false);
   assert.equal(manager.isMeetingNoteNavigationPending("queued"), false);

@@ -112,3 +112,49 @@ test("updates use the independent stable feed and verify SHA256 before staging",
   );
   assert.equal(requested, "https://api.github.com/repos/valoche-68/whisprlocal/releases/latest");
 });
+
+test("downloads finish short writes before reporting progress and discard stalled transfers", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "wl-write-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const chunks = [Buffer.from("part one"), Buffer.from("part two")];
+  const data = Buffer.concat(chunks);
+  const name = "WhisprLocal-0.1.1-linux-x64.deb";
+  const prefix = "https://github.com/valoche-68/whisprlocal/releases/download/v0.1.1/";
+  const info = {
+    version: "0.1.1",
+    assets: [
+      { name, size: data.length, browser_download_url: prefix + name },
+      { name: "SHA256SUMS", browser_download_url: prefix + "SHA256SUMS" },
+    ],
+  };
+  const hash = crypto.createHash("sha256").update(data).digest("hex");
+  const fetch = async (url) =>
+    url.endsWith("SHA256SUMS") ? new Response(hash + "  " + name) : { ok: true, body: chunks };
+  const open = fs.open;
+  let stall = false;
+  let written = 0;
+  t.mock.method(fs, "open", async (...args) => {
+    const handle = await open(...args);
+    const write = handle.write.bind(handle);
+    handle.write = async (buffer, offset = 0, length = buffer.length) => {
+      if (stall && written > 0) return { bytesWritten: 0 };
+      const result = await write(buffer, offset, Math.min(2, length));
+      written += result.bytesWritten;
+      return result;
+    };
+    return handle;
+  });
+  const progress = [];
+  const file = await downloadVerified(fetch, info, "deb", dir, ({ transferred }) => {
+    assert.equal(transferred, written);
+    progress.push(transferred);
+  });
+  assert.deepEqual(progress, [chunks[0].length, data.length]);
+  assert.deepEqual(await fs.readFile(file), data);
+
+  stall = true;
+  written = 0;
+  await assert.rejects(downloadVerified(fetch, info, "deb", dir), /Could not write update/);
+  assert.deepEqual(await fs.readdir(dir), [name]);
+  assert.deepEqual(await fs.readFile(file), data);
+});

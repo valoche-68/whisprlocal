@@ -16,6 +16,13 @@ const managedBase = "/tmp/managed";
 const managedExecutable = managedBase + "/versions/0.1.0/whisprlocal-app";
 const portableExecutable = "/tmp/extracted/whisprlocal-app";
 
+function spawnedChild() {
+  const child = new EventEmitter();
+  child.unref = () => {};
+  queueMicrotask(() => child.emit("spawn"));
+  return child;
+}
+
 function fixture({
   executable = portableExecutable,
   debInstalled = false,
@@ -80,7 +87,7 @@ function fixture({
           spawn: (...args) => {
             calls.push(["spawn", ...args]);
             if (customSpawn) return customSpawn(...args);
-            return { unref() {} };
+            return spawnedChild();
           },
         };
       }
@@ -104,7 +111,7 @@ test("a portable copy cannot download or install a Debian update when the packag
   const { backend, app, calls } = fixture({ debInstalled: true });
   assert.equal(backend.isManaged, false);
   assert.equal(backend.deb, false);
-  await assert.rejects(backend.downloadUpdate(), /install\.sh/);
+  await assert.rejects(backend.downloadUpdate(), /resources\/install\.sh/);
 
   backend.staged = "/tmp/update.deb";
   assert.throws(() => backend.quitAndInstall(), /does not support automatic updates/);
@@ -123,7 +130,7 @@ test("a managed installation uses its own archive even when Debian is also insta
   assert.equal(backend.deb, false);
   await backend.downloadUpdate();
   backend.autoInstallOnAppQuit = true;
-  backend.quitAndInstall();
+  await backend.quitAndInstall();
 
   assert.deepEqual(calls[0], ["download", "tar.gz"]);
   assert.deepEqual(calls[1], ["stage", "/tmp/update.tar.gz", managedBase, "0.1.1"]);
@@ -140,7 +147,7 @@ test("a Debian installation installs the package for its own executable", async 
   assert.equal(backend.isManaged, false);
   assert.equal(backend.deb, true);
   await backend.downloadUpdate();
-  backend.quitAndInstall();
+  await backend.quitAndInstall();
   assert.deepEqual(calls, [
     ["download", "deb"],
     ["exec", "pkexec", ["/usr/bin/dpkg", "-i", "/tmp/update.deb"]],
@@ -297,17 +304,17 @@ test("managed applier spawn failure resets isApplying and keeps staged directory
         failOnce = false;
         throw new Error("spawn EAGAIN");
       }
-      return { unref() {} };
+      return spawnedChild();
     },
   });
 
   await backend.downloadUpdate();
   const staged = backend.staged;
-  assert.throws(() => backend.quitAndInstall(), /spawn EAGAIN/);
+  await assert.rejects(backend.quitAndInstall(), /spawn EAGAIN/);
   assert.equal(backend.isApplying, false);
   assert.equal(backend.staged, staged);
 
-  backend.quitAndInstall();
+  await backend.quitAndInstall();
   assert.equal(backend.isApplying, true);
   assert.deepEqual(
     calls.map(([action]) => action),
@@ -323,7 +330,7 @@ test("quitAndInstall honors isForceRunAfter=false for managed and Debian updates
     marker: '{"format":"unpacked"}',
   });
   await managed.backend.downloadUpdate();
-  managed.backend.quitAndInstall(false, false);
+  await managed.backend.quitAndInstall(false, false);
   const spawnCall = managed.calls.find(([action]) => action === "spawn");
   assert.ok(spawnCall);
   assert.equal(spawnCall[2][1], "--no-relaunch");
@@ -351,9 +358,39 @@ test("before-quit spawn error does not crash shutdown and resets isApplying", as
   await backend.downloadUpdate();
   backend.autoInstallOnAppQuit = true;
   assert.doesNotThrow(() => app.emit("before-quit"));
+  await new Promise(setImmediate);
   assert.equal(backend.isApplying, false);
   assert.equal(errors.length, 1);
   assert.match(errors[0].message, /spawn EAGAIN/);
+});
+
+test("before-quit handles an asynchronous spawn error and can try again", async () => {
+  const failedChild = new EventEmitter();
+  let attempts = 0;
+  const { backend, app, calls } = fixture({
+    executable: managedExecutable,
+    marker: '{"format":"unpacked"}',
+    spawn: () => (++attempts === 1 ? failedChild : spawnedChild()),
+  });
+  const errors = [];
+  backend.on("error", (error) => errors.push(error));
+  await backend.downloadUpdate();
+  backend.autoInstallOnAppQuit = true;
+  app.emit("before-quit");
+  assert.equal(backend.isApplying, true);
+  const failure = new Error("spawn ENOENT");
+  failedChild.emit("error", failure);
+  await new Promise(setImmediate);
+  assert.deepEqual(errors, [failure]);
+  assert.equal(backend.isApplying, false);
+  app.emit("before-quit");
+  await new Promise(setImmediate);
+  assert.equal(attempts, 2);
+  assert.equal(backend.isApplying, true);
+  assert.equal(
+    calls.some(([action]) => action === "quit"),
+    false
+  );
 });
 
 test("applyUpdate.cjs parseArgs handles relaunch flags and validates inputs", () => {

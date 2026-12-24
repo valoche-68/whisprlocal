@@ -17,10 +17,10 @@ jobs:
       CXX: clang++-15
       OPENWHISPR_VERIFY_SQLITE_BASELINE: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -63,7 +63,7 @@ jobs:
           cd dist
           test -s latest-linux.yml
           sha256sum WhisprLocal-*-linux-x64.deb WhisprLocal-*-linux-x64.AppImage WhisprLocal-*-linux-x64.tar.gz > SHA256SUMS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: linux-release
           path: |
@@ -73,6 +73,8 @@ jobs:
             dist/latest-linux.yml
             dist/SHA256SUMS
           if-no-files-found: error
+          # AppImage, deb and tar.gz are already compressed.
+          compression-level: 0
           retention-days: 7
   draft:
     needs: build
@@ -81,7 +83,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: linux-release
           path: release

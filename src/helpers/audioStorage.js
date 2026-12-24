@@ -95,14 +95,9 @@ class AudioStorageManager {
 
   deleteAudio(transcriptionId) {
     try {
-      const filePath = this.getAudioPath(transcriptionId, { strict: true });
-      if (filePath) {
-        fs.unlinkSync(filePath);
-        debugLogger.debug("Audio deleted", { transcriptionId }, "audio-storage");
-      }
-      return { success: true };
+      const { failedIds } = this.deleteAudioForTranscriptions([transcriptionId]);
+      return { success: failedIds.length === 0 };
     } catch (error) {
-      if (error.code === "ENOENT") return { success: true };
       debugLogger.error(
         "Failed to delete audio",
         { transcriptionId, error: error.message },
@@ -116,26 +111,44 @@ class AudioStorageManager {
   // clearing a long history doesn't rescan the folder once per row.
   deleteAudioForTranscriptions(transcriptionIds) {
     const ids = new Set(transcriptionIds.map(String));
-    if (ids.size === 0) return { deleted: 0 };
+    if (ids.size === 0) return { deleted: 0, failedIds: [] };
+    return this._deleteMatchingAudio((id) => ids.has(id));
+  }
+
+  deleteAllAudio({ exceptTranscriptionIds = [] } = {}) {
+    const except = new Set(exceptTranscriptionIds.map(String));
+    return this._deleteMatchingAudio((id) => !except.has(id));
+  }
+
+  _deleteMatchingAudio(matches) {
+    const failedIds = new Set();
     let deleted = 0;
+    let files;
     try {
-      for (const file of fs.readdirSync(this.audioDir)) {
-        if (!file.endsWith(".webm") || !ids.has(transcriptionIdFromFile(file))) continue;
-        try {
-          fs.unlinkSync(path.join(this.audioDir, file));
-          deleted++;
-        } catch (error) {
-          debugLogger.error(
-            "Failed to delete audio file",
-            { file, error: error.message },
-            "audio-storage"
-          );
-        }
-      }
+      files = fs.readdirSync(this.audioDir);
     } catch (error) {
-      debugLogger.error("Failed to delete audio", { error: error.message }, "audio-storage");
+      if (error.code === "ENOENT") return { deleted, failedIds: [] };
+      error.audioDirectoryUnreadable = true;
+      throw error;
     }
-    return { deleted };
+    for (const file of files) {
+      if (!file.endsWith(".webm")) continue;
+      const id = transcriptionIdFromFile(file);
+      if (!matches(id)) continue;
+      try {
+        fs.unlinkSync(path.join(this.audioDir, file));
+        deleted++;
+      } catch (error) {
+        if (error.code === "ENOENT") continue;
+        failedIds.add(id);
+        debugLogger.error(
+          "Failed to delete audio file",
+          { file, error: error.message },
+          "audio-storage"
+        );
+      }
+    }
+    return { deleted, failedIds: [...failedIds] };
   }
 
   cleanupExpiredAudio(retentionDays, databaseManager) {
@@ -144,66 +157,44 @@ class AudioStorageManager {
       // Device-wide like the setting: an account that has left this device must
       // not keep a recording past the period Settings promises.
       const files = fs.readdirSync(this.audioDir).filter((f) => f.endsWith(".webm"));
-      const expiredIds = [];
+      const expiredIds = new Set();
+      const remainingIds = new Set();
+      let deleted = 0;
       let kept = 0;
 
       for (const file of files) {
         const filePath = path.join(this.audioDir, file);
+        const id = transcriptionIdFromFile(file);
         try {
           const stats = fs.statSync(filePath);
           if (stats.mtimeMs < cutoffMs) {
             fs.unlinkSync(filePath);
-            expiredIds.push(transcriptionIdFromFile(file));
-          } else {
-            kept++;
+            expiredIds.add(id);
+            deleted++;
+            continue;
           }
         } catch (error) {
+          if (error.code === "ENOENT") continue;
           debugLogger.error(
             "Failed to process audio file during cleanup",
             { file, error: error.message },
             "audio-storage"
           );
         }
+        remainingIds.add(id);
+        kept++;
       }
 
-      if (expiredIds.length > 0 && databaseManager) {
-        databaseManager.clearAudioFlags(expiredIds);
+      // A legacy copy and a timestamped one can expire at different times.
+      if (expiredIds.size && databaseManager) {
+        databaseManager.clearAudioFlags([...expiredIds].filter((id) => !remainingIds.has(id)));
       }
 
-      debugLogger.info(
-        "Audio cleanup complete",
-        { deleted: expiredIds.length, kept, retentionDays },
-        "audio-storage"
-      );
-      return { deleted: expiredIds.length, kept };
+      debugLogger.info("Audio cleanup complete", { deleted, kept, retentionDays }, "audio-storage");
+      return { deleted, kept };
     } catch (error) {
       debugLogger.error("Audio cleanup failed", { error: error.message }, "audio-storage");
       return { deleted: 0, kept: 0 };
-    }
-  }
-
-  deleteAllAudio({ exceptTranscriptionIds = [] } = {}) {
-    try {
-      const except = new Set(exceptTranscriptionIds.map(String));
-      const files = fs
-        .readdirSync(this.audioDir)
-        .filter((f) => f.endsWith(".webm") && !except.has(transcriptionIdFromFile(f)));
-      for (const file of files) {
-        try {
-          fs.unlinkSync(path.join(this.audioDir, file));
-        } catch (error) {
-          debugLogger.error(
-            "Failed to delete audio file",
-            { file, error: error.message },
-            "audio-storage"
-          );
-        }
-      }
-      debugLogger.info("All audio deleted", { count: files.length }, "audio-storage");
-      return { deleted: files.length };
-    } catch (error) {
-      debugLogger.error("Failed to delete all audio", { error: error.message }, "audio-storage");
-      return { deleted: 0 };
     }
   }
 
@@ -224,8 +215,9 @@ class AudioStorageManager {
       }
       return { fileCount: files.length, totalBytes };
     } catch (error) {
+      if (error.code === "ENOENT") return { fileCount: 0, totalBytes: 0 };
       debugLogger.error("Failed to get storage usage", { error: error.message }, "audio-storage");
-      return { fileCount: 0, totalBytes: 0 };
+      throw error;
     }
   }
 }

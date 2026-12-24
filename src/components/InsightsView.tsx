@@ -1,35 +1,19 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BarChart3, Cloud, CloudUpload, Flame, Gauge, Mic2, Trophy } from "./icons";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BarChart3, Flame, Gauge, Mic2 } from "./icons";
 import { useTranslation } from "react-i18next";
-import { useAuth } from "../hooks/useAuth";
 import { useHotkey } from "../hooks/useHotkey";
-import { useInsightsSyncOptIn } from "../hooks/useInsightsSyncOptIn";
 import { useSettings } from "../hooks/useSettings";
-import { hasValidatedAuthContext } from "../lib/authRequestContext";
-import {
-  getAccountAnalyticsSummary,
-  subscribeToAnalyticsRefresh,
-} from "../services/AnalyticsService";
-import { syncService } from "../services/SyncService";
+import { subscribeToAnalyticsRefresh } from "../services/AnalyticsService";
 import { buildAnalyticsActivityDays } from "../helpers/analytics";
-import { canOfferAnalyticsClaim } from "../services/syncPassPolicy";
-import { effectiveLocalHistoryEnabled } from "../stores/policyRules";
-import { useLeaderboardParticipationStore } from "../stores/leaderboardParticipationStore";
-import { usePolicyStore } from "../stores/policyStore";
 import type { AnalyticsDailyBucket, AnalyticsSummary } from "../types/electron";
 import { cn } from "./lib/utils";
-import LeaderboardSkeleton from "./LeaderboardSkeleton";
-import { Button } from "./ui/button";
 import DictationHotkeyHint from "./ui/DictationHotkeyHint";
 import EmptyStateCard from "./ui/EmptyStateCard";
 import { PAGE_CONTENT_WIDTH_CLASS } from "./ui/pageWidth";
 import { Skeleton } from "./ui/skeleton";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 import { Tooltip } from "./ui/tooltip";
 
 type ActivityDay = { date: string; words: number };
-
-const LeaderboardView = lazy(() => import("./LeaderboardView"));
 
 const ACTIVITY_INTENSITY_CLASSES = [
   "bg-foreground/6 dark:bg-white/6",
@@ -353,78 +337,35 @@ function UsagePreview() {
   );
 }
 
-function YourUsage({
-  accountId,
-  dataRetentionEnabled,
-  isLoaded,
-  onSyncErrorChange,
-  syncActive,
-}: {
-  accountId: string | null;
-  dataRetentionEnabled: boolean;
-  isLoaded: boolean;
-  onSyncErrorChange: (error: boolean) => void;
-  syncActive: boolean;
-}) {
+function YourUsage({ dataRetentionEnabled }: { dataRetentionEnabled: boolean }) {
   const { t } = useTranslation();
   const [summary, setSummary] = useState<AnalyticsSummary | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [syncError, setSyncError] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
-  // Every dictation broadcasts analytics-changed, so loads overlap; only the
-  // newest one may write state, or a slow reply overwrites a fresher summary.
-  // A superseded load also bails before syncing, so two passes cannot share a
-  // batch and leave the winner reading a summary the other has not finished.
-  const requestIdRef = useRef(0);
+  const requestIdRef = useRef<symbol | null>(null);
 
   const load = useCallback(async () => {
-    const requestId = ++requestIdRef.current;
-    setLoading(true);
-    setSyncError(false);
-
-    // The device read stands on its own. Folding it into the same catch as the
-    // cloud fetch meant a failed local read fell through to a summary of
-    // zeros — under a confident "On this device", with no error anywhere — and
-    // told the user their history was empty.
-    let local: AnalyticsSummary;
+    // An earlier read must never restore counters after a history clear.
+    const requestId = Symbol();
+    requestIdRef.current = requestId;
     try {
-      local = await window.electronAPI.getAnalyticsSummary();
+      const local = await window.electronAPI.getAnalyticsSummary();
+      if (requestId !== requestIdRef.current) return;
+      setSummary(local);
+      setLoadFailed(false);
     } catch (error) {
       if (requestId !== requestIdRef.current) return;
       console.error("Reading local Insights failed:", error);
       setLoadFailed(true);
-      setLoading(false);
-      return;
     }
-    if (requestId !== requestIdRef.current) return;
-    setLoadFailed(false);
-
-    try {
-      if (isLoaded && syncActive) {
-        if (!(await syncService.syncAnalyticsNow())) {
-          throw new Error("Insights uploads are not enabled for this account");
-        }
-        const account = await getAccountAnalyticsSummary(accountId);
-        if (requestId !== requestIdRef.current) return;
-        setSummary(account);
-      } else {
-        setSummary(local);
-      }
-    } catch {
-      if (requestId !== requestIdRef.current) return;
-      // Real device data, and the pill says the cloud is the part that failed.
-      setSummary(local);
-      setSyncError(true);
-    } finally {
-      if (requestId === requestIdRef.current) setLoading(false);
-    }
-  }, [accountId, isLoaded, syncActive]);
-
-  useEffect(() => subscribeToAnalyticsRefresh(load, syncActive), [load, syncActive]);
+  }, []);
 
   useEffect(() => {
-    onSyncErrorChange(syncError);
-  }, [onSyncErrorChange, syncError]);
+    const unsubscribe = subscribeToAnalyticsRefresh(load);
+    return () => {
+      requestIdRef.current = null;
+      unsubscribe();
+    };
+  }, [load]);
 
   if (loadFailed) {
     return (
@@ -465,13 +406,7 @@ export default function InsightsView() {
   return (
     <div className={cn(PAGE_CONTENT_WIDTH_CLASS, "flex min-h-full flex-col px-6 py-6")}>
       <p className="text-xs text-muted-foreground mb-6">{t("insights.onDevice")}</p>
-      <YourUsage
-        accountId={null}
-        dataRetentionEnabled={dataRetentionEnabled}
-        isLoaded={true}
-        syncActive={false}
-        onSyncErrorChange={() => {}}
-      />
+      <YourUsage dataRetentionEnabled={dataRetentionEnabled} />
     </div>
   );
 }

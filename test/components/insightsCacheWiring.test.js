@@ -55,40 +55,83 @@ test("joining, leaving or deleting a workspace drops the kept leaderboards", () 
   );
 });
 
-test("Your usage skips only a check for remote changes while its summary is fresh", () => {
-  const view = read("src/components/InsightsView.tsx");
+// The local edition has no account summary or remote cache. Exercise the
+// rendered statistics, including the refresh sent after a history change.
+const React = require("react");
+const { createRendererServer } = require("../lib/rendererTestHarness");
+const { ENGLISH_I18N_MOCK, installHappyDom } = require("../lib/happyDomDialog");
+const translations = require("../../src/locales/en/translation.json").insights;
 
-  assert.ok(
-    view
-      .replace(/\s+/g, " ")
-      .includes(
-        "!dataChanged && !accountReadFailedRef.current && accountId && isInsightFresh(readCachedInsightsSummary(accountId))"
-      ),
-    "a dictation always reloads; focus and the interval wait out a fresh summary, not a failure"
-  );
-  assert.ok(view.includes("else cacheInsightsSummary(accountId, account);"));
-  assert.ok(
-    view.includes('return load(dataChanged ? "refresh" : "allow");'),
-    "only a check may be answered from the API's copy"
-  );
+let dom;
+let Insights;
+test.before(async (t) => {
+  dom = await installHappyDom();
+  const vite = await createRendererServer(t, {
+    noExternal: ["react-i18next"],
+    mockModules: {
+      "react-i18next": ENGLISH_I18N_MOCK,
+      "/hooks/useHotkey": 'export const useHotkey = () => ({hotkey: "Ctrl+F9"});',
+      "/hooks/useSettings": "export const useSettings = () => ({dataRetentionEnabled: true});",
+      "/ui/tooltip": "export const Tooltip = ({children}) => children;",
+      "/ui/DictationHotkeyHint": "export default function Hint() { return null; }",
+    },
+  });
+  ({ default: Insights } = await vite.ssrLoadModule("/components/InsightsView.tsx"));
 });
 
-test("clearing or shortening history drops the kept Insights answers", () => {
-  const panel = read("src/components/ControlPanel.tsx");
-  const onClear = panel.slice(panel.indexOf("const clearAllTranscriptions = useCallback"));
-  assert.ok(
-    onClear.indexOf("clearInsightsCache();") > onClear.indexOf("if (result.success) {") &&
-      onClear.indexOf("clearInsightsCache();") < onClear.indexOf("} else {"),
-    "a cleared history must not reopen Insights on the totals it removed"
-  );
-  const settings = read("src/components/SettingsPage.tsx");
-  const retentionStart = settings.indexOf("setTranscriptRetentionDays(parseInt(");
-  const onRetentionChange = settings.slice(
-    retentionStart,
-    settings.indexOf("className={RETENTION_SELECT_CLASS}", retentionStart)
-  );
-  assert.ok(
-    onRetentionChange.includes("clearInsightsCache();"),
-    "a shorter retention period deletes counters the kept summary still counts"
-  );
+test.after(async () => dom.happyWindow.happyDOM.close());
+
+async function renderUsage(t, readSummary) {
+  const { happyWindow, createRoot } = dom;
+  const container = happyWindow.document.createElement("div");
+  let notify;
+  let remoteCalls = 0;
+  happyWindow.electronAPI = {
+    getAnalyticsSummary: readSummary,
+    onAnalyticsChanged: (callback) => {
+      notify = callback;
+      return () => {
+        notify = null;
+      };
+    },
+    cloudApiRequest: () => {
+      remoteCalls++;
+    },
+  };
+  const root = createRoot(container);
+  t.after(async () => {
+    await React.act(async () => root.unmount());
+    assert.equal(notify, null);
+    assert.equal(remoteCalls, 0);
+  });
+  await React.act(async () => root.render(React.createElement(Insights)));
+  return { container, refresh: () => React.act(async () => notify()) };
+}
+
+const sample = { totalWords: 735, totalDictations: 4, currentStreakDays: 2, daily: [] };
+
+test("Insights reads local totals on mount and on each dictation without a cloud account", async (t) => {
+  let summary = sample;
+  const { container, refresh } = await renderUsage(t, async () => summary);
+  assert.ok(container.textContent.includes(translations.onDevice));
+  assert.ok(container.textContent.includes("735"));
+  summary = { ...sample, totalWords: 784 };
+  await refresh();
+  assert.ok(container.textContent.includes("784"));
+  assert.ok(!container.textContent.includes("735"));
+});
+
+test("clearing or shortening local history retires even an in-flight Insights read", async (t) => {
+  const old = Promise.withResolvers();
+  let first = true;
+  const { container, refresh } = await renderUsage(t, () => {
+    if (!first) return Promise.resolve({ ...sample, totalWords: 0, totalDictations: 0 });
+    first = false;
+    return old.promise;
+  });
+  await refresh();
+  assert.ok(container.textContent.includes(translations.emptyTitle));
+  await React.act(async () => old.resolve(sample));
+  assert.ok(container.textContent.includes(translations.emptyTitle));
+  assert.ok(!container.textContent.includes("735"));
 });

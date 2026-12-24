@@ -125,7 +125,7 @@ test("repo listing keeps .bin files, counts GGUF, and explains what cannot be in
       ],
     },
     MODELS,
-    new Set(["base"])
+    new Set(["base", "small"])
   );
   assert.equal(listing.revision, SHA);
   assert.equal(listing.ggufCount, 1);
@@ -146,6 +146,7 @@ test("repo listing keeps .bin files, counts GGUF, and explains what cannot be in
   assert.equal(byPath["ggml-base.bin"].installed, true);
   assert.equal(byPath["ggml-base.en.bin"].reason, "english-only");
   assert.equal(byPath["ggml-small.bin"].reason, "unverifiable");
+  assert.equal(byPath["ggml-small.bin"].installed, false);
   assert.equal(byPath["ggml-tiny-q5_1.bin"].reason, "quantization");
   assert.equal(byPath["ggml-large-v2.bin"].reason, "variant");
   // Unknown file name, trusted publisher: the header decides at download time.
@@ -160,10 +161,12 @@ test("untrusted publishers are listed but never downloadable; gated repos are re
       sha: SHA,
       siblings: [{ rfilename: "ggml-base.bin", lfs: LFS(147951465) }],
     },
-    MODELS
+    MODELS,
+    new Set(["base"])
   );
   assert.equal(listing.trusted, false);
   assert.equal(listing.files[0].downloadable, false);
+  assert.equal(listing.files[0].installed, false);
   assert.equal(listing.files[0].reason, "untrusted");
   assert.throws(
     () => hub.parseRepoFiles({ id: "a/b", sha: SHA, gated: "auto", siblings: [] }, MODELS),

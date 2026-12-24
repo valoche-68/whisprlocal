@@ -349,6 +349,7 @@ function chunkHarness() {
   const context = {
     _audioFeaturePolicy: { activeFailure: () => null },
     parakeetManager: { transcribeLocalParakeet: () => decode.promise },
+    i18nMain: { t: (key) => key },
     finals,
     debugLogger: { debug() {}, error() {} },
     Buffer,
@@ -360,7 +361,8 @@ function chunkHarness() {
   vm.runInContext(
     `
     const meetingConnectionOptions = { language: "en" };
-    const meetingLocalBuffers = { mic: [], system: [Buffer.alloc(4)] };
+    const meetingLocalBuffers = { mic: [], system: [Buffer.alloc(4)], lastText: { system: "earlier words" } };
+    globalThis.lastText = meetingLocalBuffers.lastText;
     const meetingLocalWin = { isDestroyed: () => false, webContents: { send: (channel, payload) => finals.push({ channel, payload }) } };
     const meetingLocalProvider = "nvidia";
     const meetingLocalModel = "parakeet";
@@ -380,6 +382,7 @@ function chunkHarness() {
     const hasRiskyMicDuplicateProfile = () => false;
     const sendMeetingFinalSegment = (segment) => finals.push(segment.text);
 
+    ${sliceBetween("function localTranscriptionFailure(", "const policyBlockedMessage =")}
     ${sliceBetween("const transcribeLocalMeetingChunk =", "const transcribeAllLocalBuffers =")}
 
     globalThis.transcribe = () => transcribeLocalMeetingChunk("system");
@@ -388,6 +391,51 @@ function chunkHarness() {
   );
   return { context, decode, finals };
 }
+
+test("a failed local engine reply reports the missing chunk and breaks overlap continuity", async () => {
+  const { context, decode, finals } = chunkHarness();
+  const pending = context.transcribe();
+  decode.resolve({ success: false, error: "invalid_response", message: "Bad decode" });
+  assert.equal(await pending, false);
+  assert.deepEqual(plain(finals), [
+    {
+      channel: "meeting-transcription-error",
+      payload: "controlPanel.history.retryErrors.invalidResponse",
+    },
+  ]);
+  assert.equal(context.lastText.system, "");
+});
+
+test("a truncated meeting chunk warns and retains its usable transcript", async () => {
+  const { context, decode, finals } = chunkHarness();
+  const pending = context.transcribe();
+  decode.resolve({ success: true, text: "First part", warning: "truncated" });
+  assert.equal(await pending, true);
+  assert.deepEqual(plain(finals), [
+    {
+      channel: "meeting-transcription-error",
+      payload: "hooks.audioRecording.partialTranscription.description",
+    },
+    "First part",
+  ]);
+});
+
+test("silent or cancelled meeting chunks produce no false error", async () => {
+  for (const result of [
+    { success: false, message: "No audio detected" },
+    { success: false, code: "NO_SPEECH_DETECTED" },
+    { success: false, code: "TRANSCRIPTION_CANCELLED" },
+    Object.assign(new Error("cancelled"), { name: "AbortError" }),
+  ]) {
+    const { context, decode, finals } = chunkHarness();
+    const pending = context.transcribe();
+    if (result instanceof Error) decode.reject(result);
+    else decode.resolve(result);
+    await pending;
+    assert.deepEqual(plain(finals), []);
+    assert.equal(context.lastText.system, "");
+  }
+});
 
 test("a local start warns about silent system audio in the meeting window", async () => {
   const { api, systemAudioWarningWindows, win } = harness({

@@ -2,6 +2,10 @@
 
 The repository retains OpenWhispr's history but is an independent regular GitHub repository. `upstream.json` pins the source version, tag and commit. WhisprLocal's own version belongs to `package.json` and follows a separate release sequence.
 
+## WhisprLocal 0.5.4
+
+This maintenance release keeps the OpenWhispr 1.12.7 source pin from 0.5.3. It improves recording deletion and retention, refreshes on-device statistics after a history change, and preserves speaker names when a meeting transcript is finalized. Model downloads handle interruptions and compressed archives, and the Hub checks the local inventory before offering removal. Linux updates keep the selected package throughout a transfer. The website build checks package links and installation commands against the latest stable release.
+
 ## OpenWhispr 1.12.7 integration for WhisprLocal 0.5.3
 
 This integration reviews the desktop upstream through [OpenWhispr 1.12.7](https://github.com/OpenWhispr/openwhispr/releases/tag/v1.12.7) (`afa4c34917b64e03b3a7263754f58bd32327394b`) for WhisprLocal `0.5.3`. The automated `upstream/v1.12.7` monitor branch reported 111 conflicting files across local adaptations and out-of-scope features; this manual integration selectively ports reviewed Linux and local/self-hosted improvements and records the reviewed upstream boundary via `git merge --no-ff -s ours v1.12.7`.

@@ -1,4 +1,5 @@
 const fs = require("node:fs/promises");
+const { fileIdentity } = require("./translationFile.cjs");
 const { constants } = require("node:fs");
 const { randomUUID } = require("node:crypto");
 const path = require("node:path");
@@ -154,19 +155,31 @@ async function installAccessibility({
     return result;
   }
 
-  async function importedModels() {
+  async function importedModels(onlyId) {
     const names = await fs.readdir(ggufDir).catch((error) => {
       if (error.code !== "ENOENT") throw error;
       return [];
     });
-    return names
-      .filter((name) => /^[a-z0-9_.-]+\.gguf$/i.test(name))
-      .map((name) => ({
-        id: name,
-        label: name.slice(0, -5),
-        language: "multi",
-        installed: true,
-      }));
+    const files = names.filter(
+      (name) => (onlyId === undefined || onlyId === name) && /^[a-z0-9_.-]+\.gguf$/i.test(name)
+    );
+    const entries = await Promise.all(
+      files.map(async (name) => {
+        const stat = await fs.lstat(path.join(ggufDir, name), { bigint: true }).catch((error) => {
+          if (error.code !== "ENOENT") throw error;
+          return null;
+        });
+        if (!stat?.isFile()) return null;
+        return {
+          id: name,
+          label: name.slice(0, -5),
+          language: "multi",
+          installed: true,
+          fileIdentity: fileIdentity(stat),
+        };
+      })
+    );
+    return entries.filter(Boolean);
   }
 
   async function importTranslation(source) {
@@ -334,7 +347,7 @@ async function installAccessibility({
       const info = Object.hasOwn(translators, model) ? catalog.findModelById(model) : null;
       const modelPath = info
         ? path.join(catalog.modelsDir, info.model.fileName)
-        : (await importedModels()).some(({ id }) => id === model)
+        : (await importedModels(model)).some(({ id }) => id === model)
           ? path.join(ggufDir, model)
           : null;
       const alreadyLoaded = llama.ready && llama.modelPath === modelPath;
@@ -781,7 +794,7 @@ async function installAccessibility({
   // Removes one installed model of an accessibility kind. Shared stock models
   // (registry Whisper/Parakeet and translation GGUFs) go through the app's normal
   // delete path, so dictation and the model pickers forget them the same way.
-  async function removeModel(kind, id) {
+  async function removeModel(kind, id, expectedIdentity) {
     if (typeof id !== "string" || !id) throw new Error("Invalid model.");
     const key = `${kind}:${id}`;
     if (removing.has(key)) throw new Error("This model is already being removed.");
@@ -814,12 +827,19 @@ async function installAccessibility({
           return { kind, id, removed: true, shared: true };
         }
         // Imported GGUFs live only in the accessibility folder; match the exact file.
-        if (!(await importedModels()).some((model) => model.id === id))
+        const [current] = await importedModels(id);
+        if (!current)
           throw new Error("This translation model is not installed.");
+        if (expectedIdentity && expectedIdentity !== current.fileIdentity)
+          throw new Error("The translation file has changed. Refresh the model list.");
         const modelPath = path.join(ggufDir, id);
         if (path.dirname(modelPath) !== ggufDir) throw new Error("Invalid model.");
         await releaseTranslationModel(id, modelPath);
-        const { size } = await fs.stat(modelPath);
+        const stat = await fs.lstat(modelPath, { bigint: true });
+        if (!stat.isFile() || current.fileIdentity !== fileIdentity(stat)) {
+          throw new Error("The translation file has changed. Refresh the model list.");
+        }
+        const size = Number(stat.size);
         await fs.rm(modelPath);
         return { kind, id, removed: true, freedBytes: size };
       }
@@ -829,9 +849,9 @@ async function installAccessibility({
     }
   }
 
-  async function modelAction(kind, action, id) {
+  async function modelAction(kind, action, id, expectedIdentity) {
     // Deleting frees disk only, so it stays possible under device policy.
-    if (action === "remove") return removeModel(kind, id);
+    if (action === "remove") return removeModel(kind, id, expectedIdentity);
     assertLocalAllowed();
     const window = windowManager.controlPanelWindow;
     if (action === "download" && kind === "recognition") {

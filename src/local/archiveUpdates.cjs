@@ -27,11 +27,59 @@ async function checkedResponse(fetch, url) {
   if (!res.ok) throw new Error(`Update request failed (${res.status})`);
   return res;
 }
+async function readChecksums(fetch, url) {
+  const response = await checkedResponse(fetch, url);
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of response.body || []) {
+    length += chunk.byteLength;
+    if (length > 1024 * 1024) throw new Error("Checksum list too large");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+// A shared network can exhaust GitHub's anonymous API quota. The stable
+// release also publishes a small manifest on github.com. Never use a URL
+// supplied by that file, and bind the actual download to the version seen.
+async function releaseFromChecksums(fetch, current) {
+  const base = `https://github.com/${REPO}/releases`;
+  const list = await readChecksums(fetch, `${base}/latest/download/SHA256SUMS`);
+  const assets = [];
+  let version;
+  for (const line of list.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const match = line.match(
+      /^([a-fA-F0-9]{64})\s+\*?(WhisprLocal-(\d+\.\d+\.\d+)-linux-x64\.(?:deb|tar\.gz|AppImage))$/
+    );
+    if (!match || (version && version !== match[3]) || assets.some((a) => a.name === match[2]))
+      throw new Error("Invalid stable Linux checksum list");
+    version = match[3];
+    assets.push({ name: match[2], expectedSha256: match[1].toLowerCase() });
+  }
+  if (!version || assets.length !== 3) throw new Error("Incomplete stable Linux checksum list");
+  if (!newer(version, current)) return null;
+  assets.push({ name: "SHA256SUMS" });
+  return {
+    version,
+    releaseNotes: "",
+    assets: assets.map((asset) => ({
+      ...asset,
+      browser_download_url: `${base}/download/v${version}/${asset.name}`,
+    })),
+  };
+}
 async function releaseInfo(fetch, current) {
   const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
     headers: { Accept: "application/vnd.github+json" },
   });
   if (res.status === 404) return null;
+  if (
+    res.status === 429 ||
+    (res.status === 403 && res.headers?.get("x-ratelimit-remaining") === "0")
+  ) {
+    return releaseFromChecksums(fetch, current);
+  }
   if (!res.ok) throw new Error(`Update check failed (${res.status})`);
   const r = await res.json();
   if (r.draft || r.prerelease) return null;
@@ -45,17 +93,19 @@ async function downloadVerified(fetch, info, format, dir, progress = () => {}) {
   const asset = info.assets.find((a) => a.name === name);
   const sums = info.assets.find((a) => a.name === "SHA256SUMS");
   if (!asset || !sums) throw new Error("This release is missing its Linux artifact or SHA256SUMS");
-  const list = await (await checkedResponse(fetch, assetUrl(sums))).text();
-  if (list.length > 1024 * 1024) throw new Error("Checksum list too large");
+  const list = await readChecksums(fetch, assetUrl(sums));
   const digest = list
     .split(/\r?\n/)
     .map((l) => l.match(/^([a-fA-F0-9]{64})\s+\*?(.+)$/))
     .find((m) => m?.[2] === name)?.[1];
   if (!digest) throw new Error("Artifact checksum missing");
+  if (asset.expectedSha256 && asset.expectedSha256 !== digest.toLowerCase())
+    throw new Error("Update checksum changed after version check");
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   const destination = path.join(dir, name);
   const part = destination + ".part";
   const response = await checkedResponse(fetch, assetUrl(asset));
+  const total = asset.size || Number(response.headers?.get("content-length")) || 0;
   const hash = crypto.createHash("sha256");
   let count = 0;
   const handle = await fs.open(part, "w", 0o600);
@@ -72,9 +122,9 @@ async function downloadVerified(fetch, info, format, dir, progress = () => {}) {
         count += chunk.length;
         hash.update(chunk);
         progress({
-          percent: asset.size ? (count / asset.size) * 100 : 0,
+          percent: total ? Math.min(100, (count / total) * 100) : 0,
           transferred: count,
-          total: asset.size || count,
+          total: total || count,
         });
       }
       if (hash.digest("hex") !== digest.toLowerCase()) throw new Error("Update checksum mismatch");

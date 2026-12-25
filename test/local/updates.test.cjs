@@ -158,3 +158,71 @@ test("downloads finish short writes before reporting progress and discard stalle
   assert.deepEqual(await fs.readdir(dir), [name]);
   assert.deepEqual(await fs.readFile(file), data);
 });
+
+test("rate-limited GitHub API uses stable Linux checksums and pins the offered version", async (t) => {
+  const data = Buffer.from("stable");
+  const sum = crypto.createHash("sha256").update(data).digest("hex");
+  const list = ["deb", "AppImage", "tar.gz"]
+    .map((ext) => `${sum}  WhisprLocal-0.5.5-linux-x64.${ext}\n`)
+    .join("");
+  const base = "https://github.com/valoche-68/whisprlocal/releases";
+  const urls = [];
+  let manifest = list;
+  const fetch = async (url) => {
+    urls.push(url);
+    if (url.startsWith("https://api.github.com/"))
+      return new Response("", { status: 403, headers: { "x-ratelimit-remaining": "0" } });
+    if (url.endsWith("SHA256SUMS")) return new Response(manifest);
+    return new Response(data, { headers: { "content-length": String(data.length) } });
+  };
+  assert.equal(await releaseInfo(fetch, "0.5.5"), null);
+  const info = await releaseInfo(fetch, "0.5.4");
+  assert.equal(info.version, "0.5.5");
+  assert.equal(urls.at(-1), base + "/latest/download/SHA256SUMS");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "wl-rate-limit-"));
+  t.after(() => fs.rm(dir, { force: true, recursive: true }));
+  const progress = [];
+  const file = await downloadVerified(fetch, info, "deb", dir, (p) => progress.push(p));
+  assert.deepEqual(await fs.readFile(file), data);
+  assert.equal(progress.at(-1).percent, 100);
+  assert.deepEqual(urls.slice(-2), [
+    base + "/download/v0.5.5/SHA256SUMS",
+    base + "/download/v0.5.5/WhisprLocal-0.5.5-linux-x64.deb",
+  ]);
+  manifest = list.replaceAll(sum, "f".repeat(64));
+  await assert.rejects(downloadVerified(fetch, info, "tar.gz", dir), /changed after version check/);
+  assert.equal(urls.at(-1), base + "/download/v0.5.5/SHA256SUMS");
+});
+
+test("do not turn other failures or invalid stable manifests into update offers", async () => {
+  for (const status of [403, 500]) {
+    let calls = 0;
+    await assert.rejects(
+      releaseInfo(async () => {
+        calls++;
+        return new Response("", { status });
+      }, "0.5.4"),
+      /Update check failed/
+    );
+    assert.equal(calls, 1);
+  }
+  const line = `${"a".repeat(64)}  WhisprLocal-0.5.5-linux-x64.deb\n`;
+  for (const manifest of [
+    line,
+    line + line,
+    line + line.replace("0.5.5", "0.5.6"),
+    line.replace("WhisprLocal", "../WhisprLocal"),
+    "a".repeat(1024 * 1024 + 1),
+  ]) {
+    await assert.rejects(
+      releaseInfo(
+        async (url) =>
+          url.startsWith("https://api.")
+            ? new Response("", { status: 429 })
+            : new Response(manifest),
+        "0.5.4"
+      ),
+      /checksum list/i
+    );
+  }
+});

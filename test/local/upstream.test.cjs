@@ -468,7 +468,8 @@ test("upstream workflow preserves conflict blocking, trusted script execution, r
   assert.match(workflow, /git ls-tree -r --name-only FETCH_HEAD -- \.github\/upstream-conflicts/);
   assert.ok(workflow.includes("steps.merge.outputs.sha || steps.existing.outputs.sha"));
   assert.ok(workflow.includes("git rev-parse --verify FETCH_HEAD^{commit}"));
-  assert.match(workflow, /else\n\s+echo 'conflicted=false'/);
+  assert.match(workflow, /git merge-base --is-ancestor "\$commit" "\$sha"/);
+  assert.match(workflow, /echo 'conflicted=false'/);
   assert.match(workflow, /--draft/);
   assert.match(
     workflow,
@@ -483,4 +484,106 @@ test("upstream workflow preserves conflict blocking, trusted script execution, r
   assert.match(workflow, /if \[\[ "\$state" != "open" \]\]; then/);
   assert.match(workflow, /if \[\[ "\$head" != "\$SHA" \]\]; then/);
   assert.doesNotMatch(workflow, /gh pr merge/);
+});
+
+test("desktop patch ignores mobile-only additions, edits and deletions but keeps upstream ancestry", (t) => {
+  const root = "openwhispr-mobile/";
+  for (const addedOnly of [false, true]) {
+    const repo = fixture(t, false, {
+      baseFiles: addedOnly ? {} : { [root + "a"]: "base", [root + "b"]: "base" },
+      vendorFiles: { [root + "a"]: "vendor", [root + "b"]: null, [root + "new"]: "new" },
+      localFiles: addedOnly ? {} : { [root + "a"]: null, [root + "b"]: "local" },
+    });
+    const result = prepareMigration(repo, "v1.1.0");
+    assert.deepEqual(result.conflicts, []);
+    assert.equal(fs.existsSync(path.join(repo, root, "a")), false);
+    assert.equal(fs.existsSync(path.join(repo, root, "new")), false);
+    if (!addedOnly) assert.equal(fs.readFileSync(path.join(repo, root, "b"), "utf8"), "local");
+    assert.ok(fs.existsSync(path.join(repo, "improvement.txt")));
+    assert.equal(
+      spawnSync("git", ["merge-base", "--is-ancestor", "v1.1.0", "HEAD"], { cwd: repo }).status,
+      0
+    );
+  }
+});
+
+test("mobile exclusion never resolves a conflicting desktop edit", (t) => {
+  const file = "openwhispr-mobile/screen.js";
+  const repo = fixture(t, true, {
+    baseFiles: { [file]: "old" },
+    vendorFiles: { [file]: "new" },
+    localFiles: { [file]: null },
+  });
+  const result = prepareMigration(repo, "v1.1.0");
+  assert.deepEqual(result.conflicts, ["feature.txt"]);
+  assert.equal(fs.existsSync(path.join(repo, file)), false);
+});
+
+test("monitor distinguishes scheduled reminders, manual retries and pending reports", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wl-upstream-retry-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const workflow = fs.readFileSync(
+    path.resolve(__dirname, "../../.github/workflows/upstream.yml"),
+    "utf8"
+  );
+  const script = workflow
+    .split("      - id: existing\n")[1]
+    .split("        run: |\n")[1]
+    .split("\n      - id: merge")[0]
+    .replace(/^          /gm, "");
+  const simulate = (event, state, branch) => {
+    const output = path.join(dir, "outputs");
+    fs.writeFileSync(output, "");
+    const result = spawnSync(
+      "bash",
+      [
+        "-ec",
+        `
+      gh() { printf '%s' "$PREVIOUS"; }
+      git() {
+        case "$1" in
+          ls-remote) if [[ -z "$BRANCH" ]]; then return 2; fi ;;
+          fetch) return 0 ;;
+          rev-parse) echo test_sha ;;
+          ls-tree) if [[ "$BRANCH" == blocked ]]; then echo report.md; fi ;;
+          merge-base) [[ "$BRANCH" == clean ]] ;;
+          show) echo "{}" ;;
+          *) return 3 ;;
+        esac
+      }
+      jq() { cat; }
+      ${script}
+    `,
+      ],
+      {
+        cwd: dir,
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH,
+          GITHUB_EVENT_NAME: event,
+          PREVIOUS: state ? "42\t" + state : "",
+          BRANCH: branch,
+          TAG: "v1.1.0",
+          GH_REPO: "test/local",
+          GITHUB_STEP_SUMMARY: path.join(dir, "summary"),
+          GITHUB_OUTPUT: output,
+        },
+      }
+    );
+    return { status: result.status, outputs: fs.readFileSync(output, "utf8") };
+  };
+  assert.deepEqual(simulate("schedule", "", ""), { status: 0, outputs: "" });
+  assert.deepEqual(simulate("schedule", "closed", ""), { status: 0, outputs: "pr_exists=true\n" });
+  assert.deepEqual(simulate("workflow_dispatch", "closed", ""), { status: 0, outputs: "" });
+  assert.equal(simulate("workflow_dispatch", "open", "").status, 1);
+  assert.equal(simulate("workflow_dispatch", "open", "unrelated").status, 1);
+  for (const [branch, conflicted] of [
+    ["clean", false],
+    ["blocked", true],
+  ]) {
+    const retry = simulate("workflow_dispatch", "open", branch);
+    assert.equal(retry.status, 0);
+    assert.match(retry.outputs, /number=42\n/);
+    assert.ok(retry.outputs.includes(`conflicted=${conflicted}\n`));
+  }
 });

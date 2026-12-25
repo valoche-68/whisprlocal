@@ -454,20 +454,30 @@ function prepareMigration(repo, tag) {
         normalizedFiles.push(file);
       }
     }
-    if (normalizedFiles.length > 0) {
-      git(["add", "--", ...normalizedFiles], temp);
-      const dirty = git(["diff", "--cached", "--quiet"], temp, true).status;
-      if (dirty) {
-        git(
-          [
-            ...UPSTREAM_MONITOR_IDENTITY,
-            "commit",
-            "-m",
-            `Track upstream ${tag} without changing downstream version metadata`,
-          ],
-          temp
-        );
-      }
+    if (normalizedFiles.length) git(["add", "--", ...normalizedFiles], temp);
+    // The mobile app is outside this distribution. Make its vendor delta
+    // empty relative to the common ancestor, including additions and deletes.
+    // The real tag remains an ancestor. No desktop path is auto-resolved.
+    const mobile = "openwhispr-mobile";
+    const mobileChanged = git(["diff", "--quiet", mergeBase, commit, "--", mobile], repo, true);
+    if (mobileChanged.status === 1) {
+      git(["restore", "--source", mergeBase, "--staged", "--worktree", "--", mobile], temp);
+    } else if (mobileChanged.status !== 0) {
+      throw new Error(mobileChanged.stderr || "Cannot inspect upstream mobile changes");
+    }
+    const staged = git(["diff", "--cached", "--quiet"], temp, true);
+    if (staged.status === 1) {
+      git(
+        [
+          ...UPSTREAM_MONITOR_IDENTITY,
+          "commit",
+          "-m",
+          `Prepare upstream ${tag} for the local desktop edition`,
+        ],
+        temp
+      );
+    } else if (staged.status !== 0) {
+      throw new Error(staged.stderr || "Cannot inspect prepared desktop changes");
     }
     const vendor = git(["rev-parse", "HEAD"], temp).stdout.trim();
     git(["switch", "-c", branch]);

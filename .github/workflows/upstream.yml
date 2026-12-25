@@ -30,6 +30,7 @@ jobs:
           const newer=(a,b)=>{const x=a.replace(/^v/,'').split('.').map(Number),y=b.replace(/^v/,'').split('.').map(Number);for(let i=0;i<3;i++){if(x[i]!==y[i])return x[i]>y[i]}return false};
           const available = newer(r.tag_name,old.version);
           console.log(`OpenWhispr latest stable: ${r.tag_name}; integrated: ${old.tag}; migration ${available ? 'needed' : 'up to date'}`);
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `OpenWhispr ${r.tag_name} · integrated ${old.tag} · ${available ? 'migration needed' : 'up to date'}\n`);
           if(available)fs.appendFileSync(process.env.GITHUB_OUTPUT,`tag=${r.tag_name}\n`);
           JS
   prepare:
@@ -42,7 +43,7 @@ jobs:
     outputs:
       sha: ${{ steps.merge.outputs.sha || steps.existing.outputs.sha }}
       conflicted: ${{ steps.merge.outputs.conflicted || steps.existing.outputs.conflicted }}
-      pr: ${{ steps.pr.outputs.number }}
+      pr: ${{ steps.pr.outputs.number || steps.existing.outputs.number }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -59,12 +60,19 @@ jobs:
           branch="upstream/$TAG"
           previous_pr=$(gh api --method GET "repos/$GH_REPO/pulls" \
             -f state=all -f base=main -f head="${GH_REPO%/*}:$branch" \
-            --jq '.[0].number // empty')
+            --jq 'sort_by(.number) | reverse | (map(select(.state == "open"))[0] // .[0]) | select(. != null) | [.number, .state] | @tsv')
           if [[ -n "$previous_pr" ]]; then
-            printf 'OpenWhispr %s is awaiting integration. See migration PR #%s.\n' "$TAG" "$previous_pr" >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning::OpenWhispr $TAG is awaiting integration (migration PR #$previous_pr)."
-            echo 'pr_exists=true' >> "$GITHUB_OUTPUT"
-            exit 0
+            IFS=$'\t' read -r number state <<< "$previous_pr"
+            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+              echo 'pr_exists=true' >> "$GITHUB_OUTPUT"
+              printf 'OpenWhispr %s has not been integrated. PR #%s is %s. Run this workflow manually to retry.\n' "$TAG" "$number" "$state" >> "$GITHUB_STEP_SUMMARY"
+              echo "::warning::OpenWhispr $TAG still pending (PR #$number, $state). No import or validation ran."
+              exit 0
+            fi
+            if [[ "$state" == open ]]; then
+              echo 'pr_exists=true' >> "$GITHUB_OUTPUT"
+              echo "number=$number" >> "$GITHUB_OUTPUT"
+            fi
           fi
           if git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null; then
             echo 'exists=true' >> "$GITHUB_OUTPUT"
@@ -74,11 +82,22 @@ jobs:
             if [[ -n "$reports" ]]; then
               echo 'conflicted=true' >> "$GITHUB_OUTPUT"
             else
+              # A manual retry may reuse a branch only if it includes the
+              # official tag and records it as the reviewed desktop baseline.
+              sha=$(git rev-parse --verify FETCH_HEAD^{commit})
+              git fetch --no-tags https://github.com/OpenWhispr/openwhispr.git "refs/tags/$TAG:refs/tags/$TAG"
+              commit=$(git rev-parse --verify "$TAG^{commit}")
+              git merge-base --is-ancestor "$commit" "$sha"
+              git show "$sha:upstream.json" | jq -e --arg tag "$TAG" --arg commit "$commit" '.tag == $tag and .version == ($tag | ltrimstr("v")) and .commit == $commit' >/dev/null
               echo 'conflicted=false' >> "$GITHUB_OUTPUT"
             fi
           else
             status=$?
             if [[ "$status" != 2 ]]; then exit "$status"; fi
+            if [[ "${state:-}" == open ]]; then
+              echo "::error::Migration branch for open PR #$number is unavailable."
+              exit 1
+            fi
           fi
       - id: merge
         if: steps.existing.outputs.pr_exists != 'true' && steps.existing.outputs.exists != 'true'
@@ -118,7 +137,7 @@ jobs:
         if: steps.merge.outputs.conflicted == 'true' || steps.existing.outputs.conflicted == 'true'
         env:
           TAG: ${{ needs.discover.outputs.tag }}
-          PR: ${{ steps.pr.outputs.number }}
+          PR: ${{ steps.pr.outputs.number || steps.existing.outputs.number }}
           BLOCKED_REASON: ${{ steps.merge.outputs.blocked_reason }}
         run: |
           if [ "$BLOCKED_REASON" = guards ]; then
@@ -162,8 +181,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           SHA: ${{ needs.prepare.outputs.sha }}
         run: |
-          pr_info=$(gh api "repos/$GH_REPO/pulls/$PR" --jq '[.state, .head.sha] | @tsv')
-          IFS=$'\t' read -r state head <<< "$pr_info"
+          pr_info=$(gh api "repos/$GH_REPO/pulls/$PR" --jq '[.state, .head.sha, .draft] | @tsv')
+          IFS=$'\t' read -r state head draft <<< "$pr_info"
           if [[ "$state" != "open" ]]; then
             echo "Migration pull request #$PR is no longer open (state: $state); skipping ready transition"
             exit 0
@@ -173,4 +192,4 @@ jobs:
             exit 0
           fi
           gh api --method POST "repos/$GH_REPO/statuses/$SHA" -f state=success -f context=checks -f description='Imported code passed the local edition checks without publication credentials'
-          gh pr ready "$PR" --repo "$GH_REPO"
+          if [[ "$draft" == true ]]; then gh pr ready "$PR" --repo "$GH_REPO"; fi

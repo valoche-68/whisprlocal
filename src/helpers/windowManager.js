@@ -1,3 +1,4 @@
+const { isSavingBeforeQuit } = require("./quitSave");
 const { app, screen, BrowserWindow, dialog, ipcMain } = require("electron");
 const debugLogger = require("./debugLogger");
 const tokenStore = require("./tokenStore");
@@ -139,6 +140,7 @@ class WindowManager {
     this._pendingSettingsSection = null;
 
     app.on("before-quit", () => {
+      if (isSavingBeforeQuit()) return;
       this.isQuitting = true;
       this._stopIdleScreenFollow();
       this.hotkeyManager.unregisterAll();

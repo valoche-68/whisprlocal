@@ -1,3 +1,4 @@
+import LocalImportSection from "./import/LocalImportSection";
 import LocalAccessibility from "./LocalAccessibility";
 import LocalLanguageModels from "./settings/LocalLanguageModels";
 import { useRegistryVersion } from "../hooks/useRegistryVersion";
@@ -109,12 +110,14 @@ import InferenceConfigEditor from "./settings/InferenceConfigEditor";
 import { MeetingTranscriptionPanel } from "./settings/MeetingSettings";
 import { UploadTranscriptionPanel } from "./settings/UploadSettings";
 import LanguageSelector from "./ui/LanguageSelector";
+import { UI_LANGUAGE_OPTIONS } from "../locales/uiLanguages";
 import { Skeleton } from "./ui/skeleton";
 import { Progress } from "./ui/progress";
 import { useToast } from "./ui/useToast";
 import { useTheme } from "../hooks/useTheme";
 import type {
   ChineseScriptPreference,
+  EnglishVariantPreference,
   GpuDevice,
   LocalTranscriptionProvider,
   InferenceMode,
@@ -188,19 +191,6 @@ interface SettingsPageProps {
   /** Takes the user to a teamspace in Notes (owned by the control panel, which closes Settings). */
 }
 
-const UI_LANGUAGE_OPTIONS: import("./ui/LanguageSelector").LanguageOption[] = [
-  { value: "en", label: "English", flag: "🇺🇸" },
-  { value: "ar", label: "العربية", flag: "🇦🇪" },
-  { value: "es", label: "Español", flag: "🇪🇸" },
-  { value: "fr", label: "Français", flag: "🇫🇷" },
-  { value: "de", label: "Deutsch", flag: "🇩🇪" },
-  { value: "pt", label: "Português", flag: "🇵🇹" },
-  { value: "it", label: "Italiano", flag: "🇮🇹" },
-  { value: "ru", label: "Русский", flag: "🇷🇺" },
-  { value: "ja", label: "日本語", flag: "🇯🇵" },
-  { value: "zh-CN", label: "简体中文", flag: "🇨🇳" },
-  { value: "zh-TW", label: "繁體中文", flag: "🇹🇼" },
-];
 
 const RETENTION_DAY_OPTIONS = [1, 7, 14, 30, 60, 90];
 
@@ -1185,6 +1175,7 @@ export default function SettingsPage({
     uiLanguage,
     preferredLanguage,
     chineseScriptPreference,
+    englishVariantPreference,
     cloudTranscriptionProvider,
     cloudTranscriptionModel,
     cloudTranscriptionBaseUrl,
@@ -2510,6 +2501,8 @@ export default function SettingsPage({
               </SettingsPanel>
             </div>
 
+            <LocalImportSection showAlertDialog={showAlertDialog} />
+
             {/* Import from Granola */}
             <GranolaImportSection showAlertDialog={showAlertDialog} />
 
@@ -2590,6 +2583,36 @@ export default function SettingsPage({
                     />
                   </SettingsRow>
                 </SettingsPanelRow>
+                {preferredLanguage === "auto" && (
+                  <SettingsPanelRow>
+                    <SettingsRow
+                      label={t("settings.language.englishVariantLabel")}
+                      description={t("settings.language.englishVariantDescription")}
+                    >
+                      <Select
+                        value={englishVariantPreference}
+                        onValueChange={(value: EnglishVariantPreference) =>
+                          updateTranscriptionSettings({ englishVariantPreference: value })
+                        }
+                      >
+                        <SelectTrigger className="h-7 w-44 text-xs rounded-lg px-2.5 [&>svg]:h-3 [&>svg]:w-3">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="as-transcribed">
+                            {t("settings.language.englishVariantAsTranscribed")}
+                          </SelectItem>
+                          <SelectItem value="en-GB">
+                            {t("settings.language.englishVariantBritish")}
+                          </SelectItem>
+                          <SelectItem value="en-US">
+                            {t("settings.language.englishVariantAmerican")}
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </SettingsRow>
+                  </SettingsPanelRow>
+                )}
                 {preferredLanguage === "auto" && (
                   <SettingsPanelRow>
                     <SettingsRow

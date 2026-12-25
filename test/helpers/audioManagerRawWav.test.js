@@ -79,7 +79,7 @@ async function loadFallbackManager(t, transcribeKey) {
       return { success: true, text: "cloud" };
     },
   });
-  return { manager, uploaded: () => uploaded };
+  return { manager, window, uploaded: () => uploaded };
 }
 
 test("a failed Parakeet decode falls back to the cloud with the WebM, never the WAV", async (t) => {
@@ -100,4 +100,19 @@ test("a failed whisper decode falls back to the cloud with the WebM, never the W
 
   assert.equal(result.source, "openai-fallback");
   assert.equal(uploaded().type, "audio/webm");
+});
+
+test("local dictation requests speech detection and never uploads discarded silence", async (t) => {
+  const { manager, window, uploaded } = await loadFallbackManager(t, "transcribeLocalParakeet");
+  let options;
+  window.electronAPI.transcribeLocalParakeet = async (_buffer, request) => {
+    options = request;
+    return { success: false, code: "NO_SPEECH_DETECTED", message: "No audio detected" };
+  };
+  await assert.rejects(
+    manager.processWithLocalParakeet(webm(), "orukeet-v0.1.0", { rawWav: wav() }),
+    /No audio detected/
+  );
+  assert.equal(options.speechGate, true);
+  assert.equal(uploaded(), null);
 });

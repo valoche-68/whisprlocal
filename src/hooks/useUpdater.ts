@@ -230,6 +230,11 @@ export function useUpdater() {
 
     try {
       const result = await window.electronAPI.installUpdate();
+      if (result.cancelled) {
+        isInstallingRef.current = false;
+        updateGlobalState({ isInstalling: false });
+        return;
+      }
       if (!result.success) {
         throw Object.assign(new Error(result.message), { code: result.code });
       }

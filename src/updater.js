@@ -240,6 +240,17 @@ class UpdateManager {
     }
   }
 
+  setQuitSave(saveBeforeInstall) {
+    this.saveBeforeInstall = saveBeforeInstall;
+    // The managed archive helper only gets 60 seconds to see this PID exit.
+    // Wait until even the last retry dialog has closed before starting it.
+    autoUpdater.deferManagedUpdateUntilExit?.();
+  }
+
+  applyManagedUpdateAtExit() {
+    return autoUpdater.applyManagedUpdateAtExit?.();
+  }
+
   async installUpdate() {
     if (process.env.NODE_ENV === "development") {
       return {
@@ -262,6 +273,17 @@ class UpdateManager {
       };
     }
 
+    if (!this.saveBeforeInstall) return this._installSavedUpdate();
+    return (
+      (await this.saveBeforeInstall(() => this._installSavedUpdate())) || {
+        success: false,
+        cancelled: true,
+        message: "Kept open to save changes",
+      }
+    );
+  }
+
+  async _installSavedUpdate() {
     this.isInstalling = true;
     this.syncInstallError = null;
     try {

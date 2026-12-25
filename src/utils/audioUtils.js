@@ -1,5 +1,18 @@
+function toInt16Samples(pcmBuffer) {
+  if (!pcmBuffer || pcmBuffer.length < 2) return new Int16Array(0);
+  const sampleCount = pcmBuffer.length >> 1;
+  if ((pcmBuffer.byteOffset & 1) === 0) {
+    return new Int16Array(pcmBuffer.buffer, pcmBuffer.byteOffset, sampleCount);
+  }
+  const aligned = new Int16Array(sampleCount);
+  for (let i = 0; i < sampleCount; i += 1) {
+    aligned[i] = pcmBuffer.readInt16LE(i * 2);
+  }
+  return aligned;
+}
+
 function downsample24kTo16k(pcmBuffer) {
-  const input = new Int16Array(pcmBuffer.buffer, pcmBuffer.byteOffset, pcmBuffer.length / 2);
+  const input = toInt16Samples(pcmBuffer);
   const ratio = 1.5;
   const outputLength = Math.floor(input.length / ratio);
   const output = new Int16Array(outputLength);
@@ -36,7 +49,7 @@ function pcm16ToWav(pcmBuffer, sampleRate = 16000, channels = 1) {
 }
 
 function pcm16ToFloat32(pcmBuffer) {
-  const input = new Int16Array(pcmBuffer.buffer, pcmBuffer.byteOffset, pcmBuffer.length / 2);
+  const input = toInt16Samples(pcmBuffer);
   const output = new Float32Array(input.length);
   for (let i = 0; i < input.length; i++) {
     output[i] = input[i] / 32768;
@@ -76,6 +89,7 @@ function computePcm16Rms(pcmBuffer) {
 }
 
 module.exports = {
+  toInt16Samples,
   downsample24kTo16k,
   pcm16ToWav,
   pcm16ToFloat32,

@@ -48,88 +48,104 @@ const callbacks = ts.transpileModule(
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } }
 ).outputText;
 
-for (const phase of ["title", "save"]) {
-  test(`upload revocation during ${phase} processing exits progress and suppresses late completion`, async () => {
-    const entered = deferred();
-    const finish = deferred();
-    const cancelled = [];
-    const saved = [];
-    const states = [];
-    const errors = [];
-    const activeRequestIdRef = { current: null };
-    const noop = () => {};
-    const context = {
-      file: { path: "/tmp/audio.wav", name: "audio.wav", fromUrl: false },
-      batch: { isProcessing: false },
-      usePolicyStore: { getState: () => ({ allowed: true }) },
-      isAudioFeatureAllowed: (policy) => policy.allowed,
-      isAudioFeatureDenied: (policy) => !policy.allowed,
-      uploadRestrictionKey,
-      isManagedTranscriptionActive: () => false,
-      isTranscriptionContextAllowed: () => true,
-      getSettings: () => ({}),
-      downloadedTempPath: null,
-      runIdRef: { current: 0 },
-      activeRequestIdRef,
-      singleDownloadIdRef: { current: null },
-      crypto: { randomUUID: () => "upload-request" },
-      setState: (state) => states.push(state),
-      setError: (error) => errors.push(error),
-      setProgress: noop,
-      setChunkProgress: noop,
-      setDiarizationWarning: noop,
-      setResult: noop,
-      setPartialWarning: noop,
-      setNoteId: noop,
-      setDownloadedTempPath: noop,
-      selectedFolderId: "",
-      isOpenWhisprCloud: false,
-      managedActive: false,
-      uploadInPieces: false,
-      isLargeFile: false,
-      progressRef: { current: null },
-      progressCleanupRef: { current: null },
-      setInterval: () => 1,
-      clearInterval: noop,
-      buildDiarizationSettings: async () => ({ enabled: false }),
-      buildTranscriptionConfig: () => ({}),
-      transcribeFileWithSpeakers: async () => ({ success: true, text: "Transcript" }),
-      generateTitle: async () => {
-        if (phase === "title") {
-          entered.resolve();
-          await finish.promise;
-        }
-        return "Title";
-      },
-      uploadTitleFallback: () => "Title",
-      saveUploadNote: async (note) => {
-        saved.push(note);
-        if (phase === "save") {
-          entered.resolve();
-          await finish.promise;
-        }
-        return { success: true, note: { id: 1 } };
-      },
-      window: { electronAPI: { cancelUploadTranscription: (id) => cancelled.push(id) } },
-      t: (key) => key,
-    };
-    const handlers = vm.runInNewContext(callbacks, context);
-    const pending = handlers.transcribe();
-    await entered.promise;
-    handlers.policyChanged({
-      allowed: false,
-      status: "managed",
-      policy: { features: { audioUploadEnabled: false } },
-    });
-    assert.equal(states.at(-1), "error");
-    assert.equal(errors.at(-1), "notes.upload.disabledByOrg");
-    assert.deepEqual(cancelled, ["upload-request"]);
-    finish.resolve();
-    await pending;
-    assert.equal(states.at(-1), "error");
-    assert.equal(activeRequestIdRef.current, null);
-    assert.equal(saved.length, phase === "save" ? 1 : 0);
-  });
+for (const phase of ["title", "save", "refused"]) {
+  test(
+    phase === "refused"
+      ? "failed local note insert after leaving the upload page reports the error"
+      : `upload revocation during ${phase} processing exits progress and suppresses late completion`,
+    async () => {
+      const entered = deferred();
+      const finish = deferred();
+      const cancelled = [];
+      const saved = [];
+      const notices = [];
+      const states = [];
+      const errors = [];
+      const activeRequestIdRef = { current: null };
+      const noop = () => {};
+      const context = {
+        file: { path: "/tmp/audio.wav", name: "audio.wav", fromUrl: false },
+        batch: { isProcessing: false },
+        usePolicyStore: { getState: () => ({ allowed: true }) },
+        isAudioFeatureAllowed: (policy) => policy.allowed,
+        isAudioFeatureDenied: (policy) => !policy.allowed,
+        uploadRestrictionKey,
+        isManagedTranscriptionActive: () => false,
+        isTranscriptionContextAllowed: () => true,
+        getSettings: () => ({}),
+        downloadedTempPath: null,
+        runIdRef: { current: 0 },
+        activeRequestIdRef,
+        mountedRef: { current: phase !== "refused" },
+        toast: (notice) => notices.push(notice),
+        singleDownloadIdRef: { current: null },
+        crypto: { randomUUID: () => "upload-request" },
+        setState: (state) => states.push(state),
+        setError: (error) => errors.push(error),
+        setProgress: noop,
+        setChunkProgress: noop,
+        setDiarizationWarning: noop,
+        setResult: noop,
+        setPartialWarning: noop,
+        setNoteId: noop,
+        setDownloadedTempPath: noop,
+        selectedFolderId: "",
+        isOpenWhisprCloud: false,
+        managedActive: false,
+        uploadInPieces: false,
+        isLargeFile: false,
+        progressRef: { current: null },
+        progressCleanupRef: { current: null },
+        setInterval: () => 1,
+        clearInterval: noop,
+        buildDiarizationSettings: async () => ({ enabled: false }),
+        buildTranscriptionConfig: () => ({}),
+        transcribeFileWithSpeakers: async () => ({ success: true, text: "Transcript" }),
+        generateTitle: async () => {
+          if (phase === "title") {
+            entered.resolve();
+            await finish.promise;
+          }
+          return "Title";
+        },
+        uploadTitleFallback: () => "Title",
+        saveUploadNote: async (note) => {
+          saved.push(note);
+          if (phase === "refused") return { success: false, error: "Save failed" };
+          if (phase === "save") {
+            entered.resolve();
+            await finish.promise;
+          }
+          return { success: true, note: { id: 1 } };
+        },
+        window: { electronAPI: { cancelUploadTranscription: (id) => cancelled.push(id) } },
+        t: (key) => key,
+      };
+      const handlers = vm.runInNewContext(callbacks, context);
+      const pending = handlers.transcribe();
+      if (phase === "refused") {
+        await pending;
+        assert.equal(states.at(-1), "error");
+        assert.equal(errors.at(-1), "Save failed");
+        assert.equal(notices[0].description, "audio.wav: Save failed");
+        return;
+      }
+      await entered.promise;
+      handlers.policyChanged({
+        allowed: false,
+        status: "managed",
+        policy: { features: { audioUploadEnabled: false } },
+      });
+      assert.equal(states.at(-1), "error");
+      assert.equal(errors.at(-1), "notes.upload.disabledByOrg");
+      assert.deepEqual(cancelled, ["upload-request"]);
+      finish.resolve();
+      await pending;
+      assert.equal(states.at(-1), "error");
+      assert.equal(activeRequestIdRef.current, null);
+      assert.equal(saved.length, phase === "save" ? 1 : 0);
+    }
+  );
 }
 
 test("main policy refusals appear in Spanish upload errors", async (t) => {
@@ -149,6 +165,7 @@ test("main policy refusals appear in Spanish upload errors", async (t) => {
     const noop = () => {};
     const context = {
       file: { path: "/tmp/audio.wav" },
+      mountedRef: { current: true },
       batch: { isProcessing: false },
       usePolicyStore: { getState: () => ({}) },
       isAudioFeatureAllowed: () => true,
@@ -197,6 +214,7 @@ test("an upload refused before it starts names the reason the policy gives", asy
     const errors = [];
     const context = {
       file: { path: "/tmp/audio.wav" },
+      mountedRef: { current: true },
       batch: { isProcessing: false },
       usePolicyStore: { getState: () => policy },
       isAudioFeatureAllowed: () => false,
@@ -237,6 +255,7 @@ test("an upload refused for its local model shows the reason instead of nothing"
     const states = [];
     const context = {
       file: { path: "/tmp/audio.wav" },
+      mountedRef: { current: true },
       batch: { isProcessing: false },
       usePolicyStore: { getState: () => policy },
       isAudioFeatureAllowed: () => true,

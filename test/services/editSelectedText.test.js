@@ -8,6 +8,9 @@ async function editor(t, settings = {}) {
   const { useSettingsStore } = await vite.ssrLoadModule("/stores/settingsStore.ts");
   const { usePolicyStore } = await vite.ssrLoadModule("/stores/policyStore.ts");
   usePolicyStore.setState({ status: "unmanaged", policy: null });
+  const service = (await vite.ssrLoadModule("/services/ReasoningService.ts")).default;
+  t.after(() => service.destroy());
+  const { editSelectedText } = await vite.ssrLoadModule("/services/editSelectedText.ts");
   useSettingsStore.setState({
     useDictationAgent: true,
     dictationAgentMode: "self-hosted",
@@ -18,9 +21,6 @@ async function editor(t, settings = {}) {
     isSignedIn: false,
     ...settings,
   });
-  const service = (await vite.ssrLoadModule("/services/ReasoningService.ts")).default;
-  t.after(() => service.destroy());
-  const { editSelectedText } = await vite.ssrLoadModule("/services/editSelectedText.ts");
   return { service, editSelectedText };
 }
 
@@ -104,6 +104,7 @@ for (const mode of ["self-hosted", "local"]) {
       toneStyleEnabled: true,
       toneStyles: { personal: "very_casual", work: "formal", email: "formal", other: "formal" },
       customDictionary: ["ZephyrWidget"],
+      snippets: [{ trigger: "PrivateTrigger", replacement: "Hidden" }],
       customPrompts: { dictationAgent: "Use British spelling for {{agentName}}." },
     });
     let prompt;
@@ -121,5 +122,7 @@ for (const mode of ["self-hosted", "local"]) {
     assert.match(prompt, /code and commands.*never restyled/);
     assert.match(prompt, /Use British spelling/);
     assert.match(prompt, /ZephyrWidget/);
+    assert.doesNotMatch(prompt, /PrivateTrigger/);
+    assert.match(prompt, /Keep each "you" form already in the text/);
   });
 }

@@ -9,6 +9,7 @@ import logger from "../utils/logger";
 import { useLocalStorage } from "./useLocalStorage";
 import type {
   ChineseScriptPreference,
+  EnglishVariantPreference,
   LocalTranscriptionProvider,
   InferenceMode,
   SelfHostedType,
@@ -38,6 +39,7 @@ export interface TranscriptionSettings {
   preferredLanguage: string;
   /** When transcription language is Auto, force Chinese output script. See #975. */
   chineseScriptPreference: ChineseScriptPreference;
+  englishVariantPreference: EnglishVariantPreference;
   cloudTranscriptionProvider: string;
   cloudTranscriptionModel: string;
   cloudTranscriptionBaseUrl?: string;
@@ -314,6 +316,7 @@ function useSettingsInternal() {
     fallbackWhisperModel: store.fallbackWhisperModel,
     preferredLanguage: store.preferredLanguage,
     chineseScriptPreference: store.chineseScriptPreference,
+    englishVariantPreference: store.englishVariantPreference,
     cloudTranscriptionProvider: store.cloudTranscriptionProvider,
     cloudTranscriptionModel: store.cloudTranscriptionModel,
     cloudTranscriptionBaseUrl: store.cloudTranscriptionBaseUrl,
@@ -366,6 +369,7 @@ function useSettingsInternal() {
     setFallbackWhisperModel: store.setFallbackWhisperModel,
     setPreferredLanguage: store.setPreferredLanguage,
     setChineseScriptPreference: store.setChineseScriptPreference,
+    setEnglishVariantPreference: store.setEnglishVariantPreference,
     setCloudTranscriptionProvider: store.setCloudTranscriptionProvider,
     setCloudTranscriptionModel: store.setCloudTranscriptionModel,
     setCloudTranscriptionBaseUrl: store.setCloudTranscriptionBaseUrl,

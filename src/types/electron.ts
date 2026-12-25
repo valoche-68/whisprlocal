@@ -72,6 +72,20 @@ export type { SharedDictionarySnapshot } from "./sharedDictionary";
 
 export type LocalTranscriptionProvider = "whisper" | "nvidia" | "cohere";
 
+export interface LocalImportCounts {
+  notes: number;
+  dictionary: number;
+  snippets: number;
+  skipped: number;
+}
+
+export type LocalImportFailure = { error: "limit" | "failed" | "expired" };
+export type LocalImportPreview = LocalImportCounts & {
+  token: string;
+  samples: string[];
+  warnings: number;
+};
+
 export interface MainWindowInputRegion {
   viewportWidth: number;
   viewportHeight: number;
@@ -81,6 +95,7 @@ export interface MainWindowInputRegion {
   height: number;
 }
 
+export type EnglishVariantPreference = "as-transcribed" | "en-GB" | "en-US";
 export type ChineseScriptPreference = "simplified" | "traditional" | "as-transcribed";
 
 export type InferenceMode = "openwhispr" | "providers" | "local" | "self-hosted" | "enterprise";
@@ -297,6 +312,8 @@ export type ProxyTranscriptionResult<SuccessFields = unknown> =
 export interface AuthTokenState {
   token: string | null;
   generation: number;
+  /** True when an encrypted token exists on disk but cannot be decrypted until the keychain unlocks. */
+  locked?: boolean;
 }
 
 export interface AuthTokenMutationResult extends AuthTokenState {
@@ -828,7 +845,7 @@ export interface NoteMutationResult {
   success: boolean;
   note?: NoteItem;
   error?: string;
-  code?: MoveRefusalCode;
+  code?: MoveRefusalCode | "AUTH_CONTEXT_CHANGED";
 }
 
 export interface WorkspaceScope {
@@ -1550,6 +1567,8 @@ export interface UpdateInfoResult {
 
 export interface UpdateResult {
   code?: string;
+  /** The user kept the app open to save changes. */
+  cancelled?: boolean;
   success: boolean;
   message: string;
 }
@@ -1695,7 +1714,8 @@ export interface ComputerProfile {
   appleChip: { generation: number; tier: "" | "Pro" | "Max" | "Ultra" } | null;
   memoryGb: number; // installed GB: a Mac's own figure, Windows' modules, else snapped from usable; 0 = unread
   graphicsName: string | null; // null on Apple chips (UI shows "Built into chip")
-  nvidia: { name: string; vramMb: number | null } | null;
+  // Highest-VRAM Vulkan-vendor GPU read from the OS (may be a low-VRAM iGPU on Windows); gate on vramMb, not presence
+  gpu: { name: string; vramMb: number | null } | null;
   parakeetSupported: boolean; // getParakeetCapability().supported (macOS 15.5 rule)
   systemLanguages: string[]; // preferred system languages, as tags, e.g. ["pt-BR", "en-US"]
 }
@@ -1914,6 +1934,9 @@ export interface ReferralItem {
 declare global {
   interface Window {
     commitHeldSpaceDeletes?: () => Promise<void>;
+    savePendingNoteEdits?: () => Promise<boolean>;
+    settleNoteSaves?: (noteId?: number) => Promise<boolean>;
+    saveLiveTranscript?: () => Promise<boolean>;
     electronAPI: import("../components/LocalAccessibility").AccessibilityAPI & {
       // Basic window operations
       setOnboardingWindowMode?: (
@@ -2304,7 +2327,7 @@ declare global {
         spaceId?: number | null,
         transcript?: string | null,
         writeGuard?: NoteWriteGuard
-      ) => Promise<{ success: boolean; note?: NoteItem }>;
+      ) => Promise<{ success: boolean; note?: NoteItem; error?: string; code?: string }>;
       getNote: (id: number) => Promise<NoteItem | null>;
       getNotes: (
         noteType?: string | null,
@@ -2338,7 +2361,9 @@ declare global {
           updated_by_user_id?: string | null;
           left_team?: number;
         },
-        options?: { undoable: true; expected: NoteItem; turn?: string; writeGuard?: NoteWriteGuard }
+        options?:
+          | { undoable: true; expected: NoteItem; turn?: string; writeGuard?: NoteWriteGuard }
+          | { writeGuard: NoteWriteGuard; undoable?: false }
       ) => Promise<NoteMutationResult>;
       getNoteUndos: () => Promise<Array<{ token: string; noteId: number; title: string }>>;
       claimNoteUndo: (token: string) => Promise<boolean>;
@@ -2566,6 +2591,13 @@ declare global {
       ) => Promise<{ success: boolean }>;
       noteFilesGetDefaultPath?: () => Promise<string>;
       noteFilesPickFolder?: () => Promise<{ canceled: boolean; path?: string }>;
+      localImportPreview: (source: string) => Promise<
+        LocalImportPreview | LocalImportFailure | { canceled: true }
+      >;
+      localImportCommit: (token: string) => Promise<
+        (LocalImportCounts & { folderIds: number[] }) | LocalImportFailure
+      >;
+      localImportCancel: (token: string) => Promise<void>;
       granolaImportPickAndPreview?: () => Promise<{
         canceled: boolean;
         success?: boolean;
@@ -2671,12 +2703,15 @@ declare global {
       // Note event listeners
       onNoteAdded?: (callback: (note: NoteItem) => void) => () => void;
       onNoteUpdated?: (callback: (note: NoteItem) => void) => () => void;
-      onNoteDeleted?: (callback: (payload: { id: number }) => void) => () => void;
+      /** `deletedHere`: deleted by the user on this device, not by a sync. */
+      onNoteDeleted?: (
+        callback: (payload: { id: number; deletedHere?: boolean }) => void
+      ) => () => void;
       onNoteSynced?: (callback: (note: NoteItem) => void) => () => void;
       onFolderSynced?: (callback: (folder: FolderItem) => void) => () => void;
       // noteIds: the notes the delete took with the folder (main's own delete and pulled ones).
       onFolderDeleted?: (
-        callback: (payload: { id: number; noteIds?: number[] }) => void
+        callback: (payload: { id: number; noteIds?: number[]; deletedHere?: boolean }) => void
       ) => () => void;
 
       // Cross-window sync events
@@ -2833,7 +2868,7 @@ declare global {
       // Parakeet operations (NVIDIA via sherpa-onnx)
       transcribeLocalParakeet: (
         audioBlob: ArrayBuffer,
-        options?: { model?: string; language?: string }
+        options?: { model?: string; language?: string; speechGate?: boolean }
       ) => Promise<ParakeetTranscriptionResult>;
       checkParakeetInstallation: () => Promise<ParakeetCheckResult>;
       downloadParakeetModel: (modelName: string) => Promise<ParakeetModelResult>;
@@ -4244,6 +4279,10 @@ declare global {
       onMeetingSystemAudioSilent?: (
         callback: (data: { systemAudioStrategy: SystemAudioStrategy }) => void
       ) => () => void;
+      onMeetingLocalTranscriptionLagging?: (
+        callback: (data: { backlogSeconds: number }) => void
+      ) => () => void;
+      onMeetingLocalTranscriptionCaughtUp?: (callback: () => void) => () => void;
       onMeetingSystemAudioDegraded?: (callback: () => void) => () => void;
       onMeetingSystemAudioInterrupted?: (
         callback: (data: MeetingSystemAudioInterruption) => void

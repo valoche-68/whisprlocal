@@ -19,7 +19,6 @@ const { splitAtPauses } = require("./parakeetSegmentation");
 const { joinTranscriptSegments } = require("../utils/transcriptJoiner");
 const {
   getModelRuntime,
-  getModelType,
   getRequiredModelFiles,
   resolveModelLanguage,
 } = require("./parakeetModelInfo");
@@ -27,14 +26,14 @@ const { getSherpaHotwordsScore, buildSherpaHotwords } = require("../utils/sherpa
 
 const SAMPLE_RATE = 16000;
 const BYTES_PER_SAMPLE = 4; // float32
-const MAX_SEGMENT_SECONDS = 15;
-// Cohere Transcribe accepts clips up to ~35s; longer segments mean fewer
-// mid-word cuts at chunk boundaries.
-const COHERE_MAX_SEGMENT_SECONDS = 30;
+const MAX_SEGMENT_SECONDS = 30;
+// Qwen3-ASR caps output at 256 tokens and risks truncating longer inputs.
+const QWEN3_ASR_MAX_SEGMENT_SECONDS = 15;
 // Cache-aware streaming models take arbitrarily long audio in one stream; the
 // bound only caps memory when transcribing very long files.
 const ONLINE_MAX_SEGMENT_SECONDS = 600;
-const SILENCE_RMS_THRESHOLD = 0.001;
+const SILENCE_RMS_THRESHOLD = 0.0001;
+const EMPTY_DECODE_RETRY_RMS_THRESHOLD = 0.001;
 // Dictionary edits arrive in bursts (imports, auto-learn), and each reload
 // costs a model load, so a running server waits for them to settle.
 const HOTWORDS_REFRESH_DELAY_MS = 2000;
@@ -244,8 +243,8 @@ class ParakeetServerManager {
       const maxSegmentSeconds =
         runtime === "online"
           ? ONLINE_MAX_SEGMENT_SECONDS
-          : getModelType(modelName) === "cohere-transcribe"
-            ? COHERE_MAX_SEGMENT_SECONDS
+          : modelName === "oruk-fourier-2b"
+            ? QWEN3_ASR_MAX_SEGMENT_SECONDS
             : MAX_SEGMENT_SECONDS;
       const segments = splitAtPauses(samples, { sampleRate: SAMPLE_RATE, maxSegmentSeconds });
 
@@ -253,7 +252,7 @@ class ParakeetServerManager {
         const result = await this.wsServer.transcribe(samples, SAMPLE_RATE, {
           signal: effectiveSignal,
         });
-        if (result.text?.trim()) return result;
+        if (result.text?.trim() || rms < EMPTY_DECODE_RETRY_RMS_THRESHOLD) return result;
         throwIfAborted();
         // The RMS gate above already established audible audio, so an empty
         // decode here loses the whole dictation — retry once before giving up.
@@ -283,7 +282,7 @@ class ParakeetServerManager {
         const first = await this.wsServer.transcribe(segment, SAMPLE_RATE, {
           signal: effectiveSignal,
         });
-        if (first.text || computeFloat32RMS(segment) < SILENCE_RMS_THRESHOLD) {
+        if (first.text || computeFloat32RMS(segment) < EMPTY_DECODE_RETRY_RMS_THRESHOLD) {
           onProgress?.({ chunksCompleted: ++completedSegments, chunksTotal: segments.length });
           return first;
         }

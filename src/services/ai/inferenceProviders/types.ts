@@ -3,8 +3,12 @@ import type { DictationToneStyle } from "../../../config/toneStyle";
 
 export interface ProviderContext {
   getApiKey(provider: string): Promise<string>;
-  getSystemPrompt(agentName: string | null, toneStyle?: DictationToneStyle | null): string;
-  getCustomDictionary(): string[];
+  getSystemPrompt(
+    agentName: string | null,
+    toneStyle?: DictationToneStyle | null,
+    config?: ReasoningConfig
+  ): string;
+  getCustomDictionary(extraWords?: readonly string[]): string[];
   getPreferredLanguage(): string;
   getUiLanguage(): string;
   callChatCompletionsApi(

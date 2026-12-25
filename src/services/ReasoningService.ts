@@ -12,6 +12,8 @@ import { withRetry, createApiRetryStrategy, httpError } from "../utils/retry";
 import { API_ENDPOINTS, TOKEN_LIMITS, buildApiUrl, ensureV1Suffix } from "../config/constants";
 import { resolveRetiredCloudModel } from "../config/retiredCloudModelPolicy.js";
 import logger from "../utils/logger";
+import { getCleanupPromptProfile } from "../config/cleanupPromptProfiles";
+import { getCleanupValidationDictionaryLists } from "../utils/snippets";
 import { assertValidCleanupOutput } from "../utils/cleanupOutput";
 import { getSettings } from "../stores/settingsStore";
 import { CLAIM_CHECK_NOTE, STEP_LIMIT_NOTE, wrapCleanupTranscript } from "../config/prompts";
@@ -425,7 +427,8 @@ class ReasoningService extends BaseReasoningService {
     // No systemPrompt override means the default cleanup path: a deterministic
     // transform, so zero temperature and a delimited transcript.
     const isCleanup = !config.systemPrompt;
-    const systemPrompt = config.systemPrompt || this.getSystemPrompt(agentName, config.toneStyle);
+    const systemPrompt =
+      config.systemPrompt || this.getSystemPrompt(agentName, config.toneStyle, config);
     const userPrompt = isCleanup ? wrapCleanupTranscript(text) : text;
 
     const messages = [
@@ -618,6 +621,21 @@ class ReasoningService extends BaseReasoningService {
       !config.systemPrompt &&
       !config.requiresAgent &&
       !settings.customPrompts.cleanup;
+    if (
+      config.inferenceScope === "dictationCleanup" &&
+      !config.systemPrompt &&
+      !config.requiresAgent
+    ) {
+      const language = config.language ?? settings.preferredLanguage;
+      const preference = settings.englishVariantPreference;
+      if (
+        (!language || language === "auto" || language === "en") &&
+        !config.cleanupEnglishVariant &&
+        (preference === "en-GB" || preference === "en-US")
+      ) {
+        config = { ...config, cleanupEnglishVariant: preference };
+      }
+    }
     const isImplicitCleanup =
       config.provider === undefined && config.baseUrl === undefined && config.lanUrl === undefined;
     const implicitProvider =
@@ -672,6 +690,21 @@ class ReasoningService extends BaseReasoningService {
       throw new Error(`Unsupported reasoning provider: ${providerId}`);
     }
 
+    const localProfile =
+      validateCleanup && providerId === "local"
+        ? getCleanupPromptProfile(trimmedModel, {
+            ...dispatchConfig,
+            hasCustomCleanupPrompt: false,
+          })
+        : null;
+    const dictionaryLists =
+      validateCleanup && (!localProfile || localProfile.appendsCleanupSuffixes)
+        ? getCleanupValidationDictionaryLists(
+            this.getCustomDictionary(dispatchConfig.extraDictionaryWords),
+            settings
+          )
+        : undefined;
+
     const startTime = Date.now();
     const requestId = dispatchConfig.requestId ?? crypto.randomUUID();
     const release = requestSignal(requestId) ? () => {} : trackRequest(requestId);
@@ -688,7 +721,7 @@ class ReasoningService extends BaseReasoningService {
       });
       assertStillAllowed();
       if (isRequestCancelled(requestId)) throw requestCancelledError();
-      if (validateCleanup) assertValidCleanupOutput(text, result);
+      if (validateCleanup) assertValidCleanupOutput(text, result, { dictionaryLists });
 
       logger.logReasoning("PROVIDER_SUCCESS", {
         provider: providerId,

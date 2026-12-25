@@ -322,6 +322,26 @@ function verifyLinuxNativeHelpers(binDir, archName = "x64") {
   }
 }
 
+function verifyLinuxOnnxRuntime(unpackedModulesDir, archName) {
+  const dir = path.join(
+    unpackedModulesDir,
+    "onnxruntime-node",
+    "bin",
+    "napi-v6",
+    "linux",
+    archName
+  );
+  for (const name of ["onnxruntime_binding.node", "libonnxruntime.so.1"]) {
+    const file = path.join(dir, name);
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    if (!stat?.isFile() || !stat.size) {
+      throw new Error(
+        `afterPack: missing or empty ONNX runtime file for local speech detection: ${file}`
+      );
+    }
+  }
+}
+
 function verifyUnpackedBinaries(context) {
   const unpackedDir = path.join(resolveResourcesDir(context), "app.asar.unpacked");
   const unpackedModulesDir = path.join(unpackedDir, "node_modules");
@@ -366,6 +386,7 @@ function verifyUnpackedBinaries(context) {
   if (context.electronPlatformName === "linux") {
     const binDir = path.join(resolveResourcesDir(context), "bin");
     verifyLinuxNativeHelpers(binDir, Arch[context.arch]);
+    verifyLinuxOnnxRuntime(unpackedModulesDir, Arch[context.arch]);
   }
 
   console.log("  afterPack: verified unpacked bundled binaries");
@@ -389,3 +410,4 @@ exports.default = async function (context) {
 exports.verifyWindowsOnnxRuntimePrivatized = verifyWindowsOnnxRuntimePrivatized;
 exports.verifyWindowsKeyListener = verifyWindowsKeyListener;
 exports.verifyLinuxNativeHelpers = verifyLinuxNativeHelpers;
+exports.verifyLinuxOnnxRuntime = verifyLinuxOnnxRuntime;

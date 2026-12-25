@@ -1588,6 +1588,7 @@ for (const result of ["A fuller introduction.", null]) {
     const instruction = result === null ? "What does this mean?" : "Elaborate this introduction";
     await React.act(async () => globalThis.__voice.callbacks.onTranscript(instruction, "submit"));
     if (result === null) {
+      assert.deepEqual(globalThis.__selectionEdits.calls, []);
       assert.deepEqual(replacements, []);
       assert.deepEqual(globalThis.__chat.sent, [instruction]);
       assert.equal(globalThis.__chat.sentOptions[0].selectedContext.text, "Short introduction.");
@@ -1602,7 +1603,10 @@ for (const result of ["A fuller introduction.", null]) {
 }
 
 // A take spoken over a writable field in another app, answered with only reads.
-async function caretTake(t, { onlyRead = true, pasted = true, beforeAnswer } = {}) {
+async function caretTake(
+  t,
+  { request = "Write a thank-you note here", onlyRead = true, pasted = true, beforeAnswer } = {}
+) {
   const view = await mountWindow(t);
   const probes = [];
   const pastes = [];
@@ -1624,19 +1628,27 @@ async function caretTake(t, { onlyRead = true, pasted = true, beforeAnswer } = {
     },
   });
   await React.act(async () => view.main.handlers.hotkey({ external: true }));
-  await React.act(async () =>
-    globalThis.__voice.callbacks.onTranscript("Write a thank-you note to my team", "submit")
-  );
+  await React.act(async () => globalThis.__voice.callbacks.onTranscript(request, "submit"));
   const options = globalThis.__chat.sentOptions[0];
   if (beforeAnswer) await React.act(async () => beforeAnswer(view));
   await React.act(async () =>
-    options.onComplete({ assistantId: "a1", content: "**Thanks**, team!", onlyRead })
+    options.onComplete?.({ assistantId: "a1", content: "**Thanks**, team!", onlyRead })
   );
   await view.settle();
   return { options, probes, pastes, released, hides: () => hides };
 }
 
-test("a voice answer for another app's writable field is typed there as plain text", async (t) => {
+for (const request of ["Write a thank-you note to my team", "Comment corriger ce texte ?"]) {
+  test(`voice response stays in the panel without placement: ${request}`, async (t) => {
+    const { options, pastes, released, hides } = await caretTake(t, { request });
+    assert.equal(options.plainTextResponse, undefined);
+    assert.deepEqual(pastes, []);
+    assert.deepEqual(released, ["caret-1"]);
+    assert.equal(hides(), 0);
+  });
+}
+
+test("an explicit voice insertion in another app uses plain text", async (t) => {
   const { options, probes, pastes, released, hides } = await caretTake(t);
 
   assert.deepEqual(probes, [{ probeEditable: true }]);
@@ -1715,7 +1727,7 @@ for (const action of ["dismiss", "Stop", "account change", "unmount", "newer req
     });
     await React.act(async () => view.main.handlers.hotkey({ external: true }));
     await React.act(async () =>
-      globalThis.__voice.callbacks.onTranscript("Write a note", "submit")
+      globalThis.__voice.callbacks.onTranscript("Write a note here", "submit")
     );
     await view.chat({ busy: true });
     let delivery;
@@ -1761,7 +1773,9 @@ test("without auto-paste the press skips the writable-field probe", async (t) =>
     return { status: "none" };
   };
   await React.act(async () => view.main.handlers.hotkey({ external: true }));
-  await React.act(async () => globalThis.__voice.callbacks.onTranscript("Write a note", "submit"));
+  await React.act(async () =>
+    globalThis.__voice.callbacks.onTranscript("Write a note here", "submit")
+  );
 
   assert.deepEqual(probes, [{ probeEditable: false }]);
   assert.equal(globalThis.__chat.sentOptions[0].plainTextResponse, undefined);

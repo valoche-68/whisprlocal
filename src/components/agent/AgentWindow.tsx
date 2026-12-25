@@ -53,6 +53,11 @@ import { AgentModal, type AgentModalGlow } from "./AgentModal";
 import { AgentMessageList } from "./AgentMessages";
 import { ToolCallCard } from "../chat/ChatMessage";
 import { SkillChip } from "../chat/SkillChip";
+import {
+  assistantIntent,
+  canEditHighlightedSelection,
+  isLiteralTypingRequest,
+} from "./assistantDelivery";
 import { SelectedContextBlock } from "./AgentContext";
 
 // How long a spoken request waits for the press-time selection and screenshot.
@@ -66,7 +71,7 @@ const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 interface RequestExtras {
   selectedContext?: AgentSelectionContext | null;
   attachment?: ChatImageAttachment | null;
-  /** Another app's writable field from the press, with nothing selected: the answer is typed there. */
+  /** Writable field captured at press time for an explicit insertion request. */
   caretSessionId?: string;
 }
 
@@ -484,12 +489,26 @@ export default function AgentWindow() {
       if (
         !target ||
         (target.kind === "external" &&
-          (extras.selectedContext?.text !== target.text ||
+          (!canEditHighlightedSelection(text) ||
+            extras.selectedContext?.text !== target.text ||
             !resolveDictationAgentInference(getSettings(), {
               isCloudAgent: isCloudDictationAgentMode(),
             }).reachable))
       ) {
-        submit(text, false, caret ? { ...extras, caretSessionId: caret.sessionId } : extras);
+        if (target?.kind === "external") {
+          void window.electronAPI?.cancelSelectionEdit?.(target.sessionId).catch(() => {});
+        }
+        const delivery = caret && assistantIntent(text);
+        const insert =
+          delivery === "insert" || (delivery === "other" && isLiteralTypingRequest(text));
+        if (caret && !insert) {
+          void window.electronAPI?.cancelSelectionEdit?.(caret.sessionId).catch(() => {});
+        }
+        submit(
+          text,
+          false,
+          caret && insert ? { ...extras, caretSessionId: caret.sessionId } : extras
+        );
         return;
       }
       const controller = new AbortController();
@@ -510,6 +529,7 @@ export default function AgentWindow() {
         });
         if (!current()) return;
         if (replacement === null) {
+          cancelReplacement();
           busyRef.current = chatBusyRef.current;
           submit(text, false, {
             ...extras,

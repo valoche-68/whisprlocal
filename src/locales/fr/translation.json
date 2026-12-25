@@ -11,7 +11,12 @@
       "chineseScriptDescription": "Lorsque le chinois est détecté, convertir les transcriptions dictées en caractères simplifiés ou traditionnels. Le chinois parlé sonne pareil ; Whisper ne renvoie qu'une écriture.",
       "chineseScriptAsTranscribed": "Garder tel que transcrit",
       "chineseScriptSimplified": "Simplifié (简体)",
-      "chineseScriptTraditional": "Traditionnel (繁體)"
+      "chineseScriptTraditional": "Traditionnel (繁體)",
+      "englishVariantLabel": "Orthographe anglaise (dictée)",
+      "englishVariantDescription": "Lorsque l'anglais est détecté, utiliser l'orthographe de l'anglais britannique ou américain pour les transcriptions dictées.",
+      "englishVariantAsTranscribed": "Garder tel que transcrit",
+      "englishVariantBritish": "Anglais britannique (UK)",
+      "englishVariantAmerican": "Anglais américain (US)"
     },
     "noteFiles": {
       "title": "Enregistrer les notes en fichiers",
@@ -55,6 +60,25 @@
         "title": "Identifier et étiqueter les intervenants",
         "description": "Lorsque désactivé, les transcriptions affichent « Vous » et « Autres »"
       }
+    },
+    "localImport": {
+      "title": "Importer des fichiers",
+      "description": "Sélectionnez un format et des fichiers exportés. Vérifiez l’aperçu avant de les ajouter à vos données locales.",
+      "format": "Format d’import",
+      "generic": "CSV, JSON, TXT, YAML, Markdown ou sous-titres",
+      "choose": "Choisir les fichiers",
+      "preview": "Vérifier l’import",
+      "notes": "Notes",
+      "dictionary": "Mots du dictionnaire",
+      "snippets": "Extraits",
+      "skipped": "Éléments déjà présents ou au-delà de la limite du dictionnaire ({{count}})",
+      "warnings": "Le fichier présente des problèmes de lecture ({{count}}). Certains éléments peuvent manquer.",
+      "confirm": "Importer",
+      "nothing": "Aucun nouvel élément à importer.",
+      "failed": "Impossible d’importer ces fichiers. Vérifiez leur format et leur taille, puis réessayez.",
+      "expired": "L’aperçu a expiré. Sélectionnez à nouveau vos fichiers.",
+      "limit": "Sélection trop volumineuse. Importez moins de fichiers à la fois.",
+      "done": "Import terminé"
     }
   },
   "tray": {
@@ -95,6 +119,14 @@
         "url": "URL : {{url}}",
         "hint": "Essayez de réinstaller l'application ou de la lancer avec --log-level=debug."
       }
+    },
+    "unsavedChanges": {
+      "title": "Modifications non enregistrées",
+      "message": "Certaines de vos dernières modifications ne sont pas enregistrées",
+      "detail": "WhisprLocal n'a pas pu enregistrer vos dernières modifications de notes ou la transcription de la réunion. Gardez-le ouvert pour les copier en lieu sûr, ou quittez et perdez-les.",
+      "retryDetail": "WhisprLocal n'a pas pu enregistrer vos dernières modifications de notes ou la transcription de la réunion lors de la fermeture. Réessayez d'enregistrer, ou quittez et perdez-les.",
+      "stay": "Garder WhisprLocal ouvert",
+      "quit": "Quitter quand même"
     }
   },
   "startup": {
@@ -1102,7 +1134,9 @@
         "providerKeyMissing": "Aucune clé API n'est définie pour votre fournisseur de transcription. Ajoutez-la dans Réglages → Reconnaissance vocale.",
         "cleanupTruncated": "Le modèle d'IA a manqué de place avant de terminer le nettoyage de votre dictée.",
         "cleanupDuplicated": "Le nettoyage par IA a répété la transcription. Le texte original a été conservé.",
-        "cleanupEmptyReply": "Le modèle d'IA a renvoyé une réponse vide au lieu de la dictée nettoyée."
+        "cleanupEmptyReply": "Le modèle d'IA a renvoyé une réponse vide au lieu de la dictée nettoyée.",
+        "cleanupDictionaryLeak": "Le nettoyage par IA a inséré des termes du dictionnaire sans rapport. Le texte original a été conservé.",
+        "cleanupUnexpectedSnippet": "Le nettoyage par IA a inséré un déclencheur d'extrait non prononcé. Le texte original a été conservé."
       },
       "translationFallback": {
         "unreachableTitle": "Traduction indisponible",
@@ -4890,6 +4924,10 @@
         "title": "Enregistrement déplacé dans une nouvelle note",
         "description": "« {{title}} » a été supprimée pendant l'enregistrement. La transcription est enregistrée dans une nouvelle note dans Privé.",
         "open": "Ouvrir la note"
+      },
+      "localTranscriptionLagging": {
+        "title": "La transcription locale prend du retard",
+        "description": "L'audio continue d'être enregistré et transcrit par segments, mais les lignes en direct peuvent apparaître avec du retard. Si cela persiste, choisissez dans les Paramètres un modèle local plus rapide pour votre prochain enregistrement."
       }
     },
     "meetingPill": {
@@ -5225,7 +5263,11 @@
         "signoffTrigger": "Signature",
         "signoffText": "Cordialement, Alex · alex@example.com"
       },
-      "addPlaceholder": "Ajoutez une phrase déclencheur — « mon agenda », « mon LinkedIn »"
+      "addPlaceholder": "Ajoutez une phrase déclencheur — « mon agenda », « mon LinkedIn »",
+      "expandEditor": "Agrandir l'éditeur",
+      "collapseEditor": "Réduire l'éditeur",
+      "writeTab": "Écrire",
+      "previewTab": "Aperçu"
     },
     "emptyTitle": "Ajoutez des mots à votre dictionnaire",
     "emptyDescription": "Ajoutez les mots que {{agentName}} doit toujours reconnaître : noms, outils, acronymes.",

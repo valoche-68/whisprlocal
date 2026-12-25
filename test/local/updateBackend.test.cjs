@@ -480,3 +480,70 @@ test("applyUpdate.cjs switches version and relaunches without ELECTRON_RUN_AS_NO
   }
   assert.equal(marker, "ran:unset\n");
 });
+
+for (const explicit of [true, false]) {
+  test(`managed ${explicit ? "install" : "auto-update"} waits for the last save before starting the PID timeout`, async (t) => {
+    const { backend, app, calls } = fixture({
+      executable: managedExecutable,
+      marker: '{"format":"unpacked"}',
+    });
+    backend.deferManagedUpdateUntilExit();
+    backend.autoInstallOnAppQuit = !explicit;
+    await backend.downloadUpdate();
+    const spawns = () => calls.filter(([action]) => action === "spawn");
+    const { createQuitSave } = require("../../src/helpers/quitSave");
+    const retry = Promise.withResolvers();
+    const exited = Promise.withResolvers();
+    let saves = 0;
+    const quitSave = createQuitSave({
+      getPage: () => ({
+        isVisible: () => false,
+        webContents: {
+          isCrashed: () => false,
+          isLoadingMainFrame: () => false,
+          executeJavaScript: async () => ++saves % 2 === 0,
+        },
+      }),
+      canSave: () => true,
+      t: (key) => key,
+      showMessageBox: async () => (saves === 1 ? { response: 0 } : retry.promise),
+      onStay: () => {},
+    });
+    const main = await fs.readFile(path.join(__dirname, "../../main.js"), "utf8");
+    app.quit = () => app.emit("before-quit", { preventDefault() {} });
+    app.exit = exited.resolve;
+    require("node:vm").runInNewContext(
+      main.slice(
+        main.indexOf("  let isShuttingDown = false;"),
+        main.indexOf("\n}\n\nfunction beginTeardown")
+      ),
+      {
+        app,
+        quitSave,
+        updateManager: backend,
+        ipcHandlers: null,
+        beginTeardown() {},
+        sidecarRegistry: { shutdownAll: async () => {} },
+      }
+    );
+    const request = () => (explicit ? quitSave.leave(() => backend.quitAndInstall()) : app.quit());
+    // Reject the first quit. Neither manual nor automatic installation can start.
+    await request();
+    await new Promise(setImmediate);
+    assert.equal(saves, 1);
+    assert.equal(spawns().length, 0);
+    await request();
+    await new Promise(setImmediate);
+    assert.equal(saves, 3);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.mock.timers.tick(90_000);
+    assert.equal(spawns().length, 0);
+    assert.equal(backend.isApplying, false);
+    retry.resolve({ response: 0 });
+    assert.equal(await exited.promise, 0);
+    assert.equal(saves, 4);
+    await backend.applyManagedUpdateAtExit();
+    assert.equal(spawns().length, 1);
+    assert.equal(spawns()[0][2].includes("--no-relaunch"), !explicit);
+  });
+}

@@ -2,6 +2,17 @@
 
 The repository retains OpenWhispr's history but is an independent regular GitHub repository. `upstream.json` pins the source version, tag and commit. WhisprLocal's own version belongs to `package.json` and follows a separate release sequence.
 
+## OpenWhispr 1.12.8 integration on main
+
+The development branch tracks [OpenWhispr 1.12.8](https://github.com/OpenWhispr/openwhispr/releases/tag/v1.12.8) at `58b4c8a60e56e3e1340295bcd886e287a84ec62c`. The [automated attempt](https://github.com/valoche-68/whisprlocal/actions/runs/51645877833) stopped at 579 conflicting paths. The draft branch contains a conflict report. The reviewed port on main records the upstream commit as a parent so that the next patch starts from this boundary.
+
+- Dictation uses a shared Silero speech detector with separate audio streams, previews at natural pauses, longer Parakeet segments and more reliable cancellation. Whisper keeps the local five-second idle default.
+- Notes and meeting transcripts save before shutdown. A managed Linux update waits for the final save. Local imports offer a preview and check duplicates again on confirmation.
+- The snippet editor previews expansions. English spelling can follow the transcript or use a British or American preference. The assistant keeps general replies in its panel.
+- Setup adds an interface language selector, Ukrainian translations and better detection of Vulkan memory on AMD and Intel systems.
+
+The [commit register](upstream-audit-v1.12.8.md) covers all 115 changes reviewed, including deferred features. The stable WhisprLocal 0.5.4 packages still use the previous upstream boundary.
+
 ## WhisprLocal 0.5.4
 
 This maintenance release keeps the OpenWhispr 1.12.7 source pin from 0.5.3. It improves recording deletion and retention, refreshes on-device statistics after a history change, and preserves speaker names when a meeting transcript is finalized. Model downloads handle interruptions and compressed archives, and the Hub checks the local inventory before offering removal. Linux updates keep the selected package throughout a transfer. The website build checks package links and installation commands against the latest stable release.

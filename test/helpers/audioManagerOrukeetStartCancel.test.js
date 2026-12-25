@@ -13,11 +13,26 @@ const settings = {
 
 // The real start and cancel paths with the devices stubbed, and a provider whose
 // start stays pending until the test settles it.
-async function load(t, { providerName = "orukeet", stopAbortsStart = true } = {}) {
+async function load(t, { providerName = "orukeet", stopAbortsStart = true, retry = false } = {}) {
   const { window } = installBrowserGlobals(t, { window: { dispatchEvent() {} } });
   const vite = await createRendererServer(t, {
     cachePrefix: `orukeet-start-cancel-${providerName}-${stopAbortsStart}-`,
     mockModules: {
+      // The local edition has no authentication SDK. Simulate a single
+      // refresh to exercise the audio queue across provider start attempts.
+      ...(retry
+        ? {
+            "/lib/auth": `
+              export * from "/lib/auth.ts";
+              export async function withSessionRefresh(operation) {
+                try { return await operation(); }
+                catch (error) {
+                  if (error.code !== "AUTH_EXPIRED") throw error;
+                  return operation();
+                }
+              }`,
+          }
+        : {}),
       "/utils/logger":
         "export default { debug() {}, info() {}, warn() {}, error() {}, logReasoning() {} };",
     },
@@ -230,8 +245,7 @@ test("managed Orukeet holds audio from before recording is reported", async (t) 
 });
 
 test("managed Orukeet keeps the audio it held through a session retry", async (t) => {
-  const { manager, calls, vite } = await load(t);
-  (await vite.ssrLoadModule("/lib/auth.ts")).updateLastSignInTime();
+  const { manager, calls } = await load(t, { retry: true });
   const frames = [pcmFrame(), pcmFrame()];
   const answers = [
     { success: false, code: "AUTH_EXPIRED", error: "Session expired" },

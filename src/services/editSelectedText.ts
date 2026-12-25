@@ -16,7 +16,7 @@ import {
   SELECTION_EDIT_RESPONSE_FORMAT,
 } from "../helpers/selectionEditing";
 import { resolvePrompt } from "../config/prompts";
-import { getDictionaryHintWords } from "../utils/snippets";
+import { getLlmDictionaryWords } from "../utils/snippets";
 import { getAgentName } from "../utils/agentName";
 import { resolveDictationToneStyle, type ToneAppCategory } from "../config/toneStyle";
 import { selectionEditToneSentence } from "../config/prompts/toneStyle";
@@ -48,7 +48,7 @@ export async function editSelectedText(
     });
   }
   const marker = local ? "" : createSelectionCompletionMarker();
-  const dictionary = getDictionaryHintWords(settings);
+  const dictionary = getLlmDictionaryWords(settings, { includeTriggers: false });
   const toneSentence = settings.toneStyleEnabled
     ? selectionEditToneSentence(resolveDictationToneStyle(settings.toneStyles, appCategory ?? null))
     : "";

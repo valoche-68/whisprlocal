@@ -5,8 +5,8 @@ const {
 } = require("../utils/audioUtils");
 
 const SAMPLE_RATE = 24000;
-const MAX_SYSTEM_HISTORY_MS = 6000;
-const MAX_MIC_HISTORY_MS = 12000;
+const MAX_SYSTEM_PCM_HISTORY_MS = 6000;
+const MAX_HISTORY_MS = 30000;
 const MIN_RMS = MEETING_MIC_ACTIVITY_RMS;
 const MIN_SYSTEM_RMS = MEETING_SYSTEM_ACTIVITY_RMS;
 const MAX_LAG_MS = 500;
@@ -50,13 +50,14 @@ function computeRms(samples) {
 }
 
 class MeetingEchoLeakDetector {
-  constructor() {
-    this.systemHistory = [];
-    this.micHistory = [];
+  constructor({ oldestPendingAudioAt = () => Infinity } = {}) {
+    this._oldestPendingAudioAt = oldestPendingAudioAt;
+    this.reset();
   }
 
   reset() {
     this.systemHistory = [];
+    this.systemPcm = [];
     this.micHistory = [];
   }
 
@@ -70,9 +71,9 @@ class MeetingEchoLeakDetector {
       return;
     }
 
+    this.systemPcm.push({ timestampMs, samples });
     this.systemHistory.push({
       timestampMs,
-      samples,
       durationMs: (samples.length / SAMPLE_RATE) * 1000,
       rms: computeRms(samples),
     });
@@ -394,24 +395,31 @@ class MeetingEchoLeakDetector {
   }
 
   _trimHistory(nowMs) {
-    const systemCutoff = nowMs - MAX_SYSTEM_HISTORY_MS;
-    const micCutoff = nowMs - MAX_MIC_HISTORY_MS;
+    // A delayed decode needs the echo verdicts for its original time window.
+    // The full PCM only serves correlation against the most recent audio.
+    const cutoff = Math.min(nowMs - MAX_HISTORY_MS, this._oldestPendingAudioAt() - 1000);
+    while (
+      this.systemPcm.length &&
+      this.systemPcm[0].timestampMs < nowMs - MAX_SYSTEM_PCM_HISTORY_MS
+    ) {
+      this.systemPcm.shift();
+    }
 
-    while (this.systemHistory.length > 0 && this.systemHistory[0].timestampMs < systemCutoff) {
+    while (this.systemHistory.length > 0 && this.systemHistory[0].timestampMs < cutoff) {
       this.systemHistory.shift();
     }
 
-    while (this.micHistory.length > 0 && this.micHistory[0].timestampMs < micCutoff) {
+    while (this.micHistory.length > 0 && this.micHistory[0].timestampMs < cutoff) {
       this.micHistory.shift();
     }
   }
 
   _getSystemWindow() {
-    const totalLength = this.systemHistory.reduce((sum, entry) => sum + entry.samples.length, 0);
+    const totalLength = this.systemPcm.reduce((sum, entry) => sum + entry.samples.length, 0);
     const merged = new Float32Array(totalLength);
     let offset = 0;
 
-    for (const entry of this.systemHistory) {
+    for (const entry of this.systemPcm) {
       merged.set(entry.samples, offset);
       offset += entry.samples.length;
     }

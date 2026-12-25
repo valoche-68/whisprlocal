@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { CornerDownLeft, Pencil, Plus, X } from "./icons";
+import { CornerDownLeft, Maximize, Minimize, Pencil, Plus, X } from "./icons";
 import {
   Dialog,
   DialogContent,
@@ -15,6 +15,7 @@ import { cn } from "./lib/utils";
 import { CARD_SURFACE_CLASS } from "./ui/surfaces";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "./ui/tabs";
 import { Textarea } from "./ui/textarea";
 import { useSettings } from "../hooks/useSettings";
 import { useListsOwnerRevision } from "../hooks/useListsOwnerRevision";
@@ -80,6 +81,7 @@ function SnippetVariableChips({
 
 interface EditSnippetDialogProps {
   snippet: Snippet | null;
+  creating: boolean;
   onOpenChange: (open: boolean) => void;
   triggerExists: (trigger: string, except: string) => boolean;
   onSave: (snippet: Snippet) => void;
@@ -87,40 +89,59 @@ interface EditSnippetDialogProps {
 
 function EditSnippetDialog({
   snippet,
+  creating,
   onOpenChange,
   triggerExists,
   onSave,
 }: EditSnippetDialogProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const [tab, setTab] = useState("write");
+  const expandLabel = t(
+    expanded ? "dictionary.snippets.collapseEditor" : "dictionary.snippets.expandEditor"
+  );
   const [trigger, setTrigger] = useState("");
   const [replacement, setReplacement] = useState("");
   const replacementRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     if (snippet) {
+      setExpanded(false);
+      setTab("write");
       setTrigger(snippet.trigger);
       setReplacement(snippet.replacement);
     }
   }, [snippet]);
 
   const trimmedTrigger = trigger.trim();
-  const duplicate = !!snippet && !!trimmedTrigger && triggerExists(trimmedTrigger, snippet.trigger);
+  const duplicate =
+    !!snippet && !!trimmedTrigger && triggerExists(trimmedTrigger, creating ? "" : snippet.trigger);
   const canSave = !!trimmedTrigger && !!replacement.trim() && !duplicate;
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!canSave) return;
-    onSave({ trigger: trimmedTrigger, replacement: replacement.trim() });
+    onSave({ trigger: trimmedTrigger, replacement });
   }
 
   return (
     <Dialog open={!!snippet} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent
+        className={cn("max-h-[90vh] overflow-y-auto", expanded ? "sm:max-w-4xl" : "sm:max-w-lg")}
+      >
         <DialogHeader>
-          <DialogTitle>{t("dictionary.snippets.editTitle")}</DialogTitle>
+          <DialogTitle className="pe-20">
+            {t(creating ? "dictionary.snippets.new" : "dictionary.snippets.editTitle")}
+          </DialogTitle>
           <DialogDescription>{t("dictionary.snippets.dialogDescription")}</DialogDescription>
         </DialogHeader>
-        <form onSubmit={handleSubmit} className="space-y-3">
+        <form
+          onSubmit={handleSubmit}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) handleSubmit(e);
+          }}
+          className="space-y-3"
+        >
           <div className="space-y-1.5">
             <Label htmlFor="snippet-trigger" className="text-xs font-medium">
               {t("dictionary.snippets.triggerLabel")}
@@ -141,31 +162,66 @@ function EditSnippetDialog({
             <Label htmlFor="snippet-replacement" className="text-xs font-medium">
               {t("dictionary.snippets.replacementLabel")}
             </Label>
-            <Textarea
-              dir="auto"
-              id="snippet-replacement"
-              ref={replacementRef}
-              autoFocus
-              value={replacement}
-              onChange={(e) => setReplacement(e.target.value)}
-              placeholder={t("dictionary.snippets.replacementPlaceholder")}
-              className="min-h-[96px] text-xs"
-            />
-            <SnippetVariableChips
-              textareaRef={replacementRef}
-              value={replacement}
-              onChange={setReplacement}
-            />
+            <Tabs value={tab} onValueChange={setTab}>
+              <TabsList aria-label={t("dictionary.snippets.replacementLabel")}>
+                <TabsTrigger value="write">{t("dictionary.snippets.writeTab")}</TabsTrigger>
+                <TabsTrigger value="preview">{t("dictionary.snippets.previewTab")}</TabsTrigger>
+              </TabsList>
+              <TabsContent value="write">
+                <Textarea
+                  dir="auto"
+                  id="snippet-replacement"
+                  ref={replacementRef}
+                  autoFocus
+                  value={replacement}
+                  onChange={(e) => setReplacement(e.target.value)}
+                  placeholder={t("dictionary.snippets.replacementPlaceholder")}
+                  className={cn("text-sm", expanded ? "h-[46vh]" : "min-h-32")}
+                />
+                <SnippetVariableChips
+                  textareaRef={replacementRef}
+                  value={replacement}
+                  onChange={setReplacement}
+                />
+              </TabsContent>
+              <TabsContent value="preview">
+                <div
+                  dir="auto"
+                  className={cn(
+                    "overflow-auto whitespace-pre-wrap break-words rounded-lg border p-3 text-sm",
+                    expanded ? "h-[46vh]" : "min-h-32"
+                  )}
+                >
+                  {tab === "preview" &&
+                    resolveSnippetVariables(replacement, { locale: snippetLocale(i18n.language) })}
+                </div>
+              </TabsContent>
+            </Tabs>
           </div>
           <DialogFooter className="pt-2">
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
               {t("common.cancel")}
             </Button>
             <Button type="submit" disabled={!canSave}>
-              {t("common.save")}
+              {t(creating ? "dictionary.snippets.create" : "common.save")}
             </Button>
           </DialogFooter>
         </form>
+
+        <button
+          type="button"
+          onClick={() => setExpanded(!expanded)}
+          aria-pressed={expanded}
+          aria-label={expandLabel}
+          title={expandLabel}
+          className="absolute end-[52px] top-4 inline-flex h-7 w-7 items-center justify-center rounded-full opacity-50 ring-offset-surface-primary transition-[opacity,background-color] hover:bg-surface-secondary/50 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 dark:hover:bg-surface-tertiary"
+        >
+          {expanded ? (
+            <Minimize size={15} className="text-secondary" />
+          ) : (
+            <Maximize size={15} className="text-secondary" />
+          )}
+        </button>
       </DialogContent>
     </Dialog>
   );
@@ -182,12 +238,10 @@ function SnippetsEditor({ listsOwner }: { listsOwner: number }): React.ReactElem
   const { t } = useTranslation();
   const { snippets, setSnippets } = useSettings();
   const [trigger, setTrigger] = useState("");
-  const [expansion, setExpansion] = useState("");
   const [showEmptyInput, setShowEmptyInput] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
   const [editing, setEditing] = useState<Snippet | null>(null);
   const triggerInputRef = useRef<HTMLInputElement>(null);
-  const expansionRef = useRef<HTMLTextAreaElement>(null);
 
   const triggerExists = (value: string, except?: string) => {
     const lower = value.toLowerCase();
@@ -214,31 +268,27 @@ function SnippetsEditor({ listsOwner }: { listsOwner: number }): React.ReactElem
   const openPanel = () => {
     if (!trimmedTrigger || duplicate) return;
     setPanelOpen(true);
+    setEditing({ trigger: trimmedTrigger, replacement: "" });
   };
 
   const closePanel = () => {
+    setEditing(null);
     setPanelOpen(false);
-    setExpansion("");
-    // After the first snippet the trigger input remounts outside the empty card.
-    requestAnimationFrame(() => triggerInputRef.current?.focus());
-  };
-
-  const handleCreate = () => {
-    setSnippets(
-      [...snippets, { trigger: trimmedTrigger, replacement: expansion.trim() }],
-      listsOwner
-    );
-    setTrigger("");
-    setShowEmptyInput(false);
-    closePanel();
   };
 
   const handleSaveEdit = (snippet: Snippet) => {
-    setSnippets(
-      snippets.map((s) => (s.trigger === editing?.trigger ? snippet : s)),
-      listsOwner
-    );
-    setEditing(null);
+    if (panelOpen) {
+      setSnippets([...snippets, snippet], listsOwner);
+      setTrigger("");
+      setShowEmptyInput(false);
+      requestAnimationFrame(() => triggerInputRef.current?.focus());
+    } else {
+      setSnippets(
+        snippets.map((s) => (s.trigger === editing?.trigger ? snippet : s)),
+        listsOwner
+      );
+    }
+    closePanel();
   };
 
   const handleRemove = (removed: string) => {
@@ -247,8 +297,6 @@ function SnippetsEditor({ listsOwner }: { listsOwner: number }): React.ReactElem
       listsOwner
     );
   };
-
-  const canCreate = !!trimmedTrigger && !!expansion.trim() && !duplicate;
 
   const triggerInput = (
     <div>
@@ -283,50 +331,13 @@ function SnippetsEditor({ listsOwner }: { listsOwner: number }): React.ReactElem
     </div>
   );
 
-  const expansionPanel = (
-    <div className="rounded-xl border border-primary/30 px-3 pb-2 pt-2.5 dark:border-primary/40">
-      <Textarea
-        dir="auto"
-        ref={expansionRef}
-        autoFocus
-        value={expansion}
-        onChange={(e) => setExpansion(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") closePanel();
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && canCreate) handleCreate();
-        }}
-        placeholder={t("dictionary.snippets.replacementPlaceholder")}
-        rows={4}
-        className="min-h-[72px] resize-none rounded-none border-0 bg-transparent text-xs text-foreground shadow-none placeholder:text-foreground/45 hover:border-0 focus:border-0 focus:ring-0"
-      />
-      <SnippetVariableChips textareaRef={expansionRef} value={expansion} onChange={setExpansion} />
-      <div className="flex items-center justify-between pt-1.5">
-        <div dir="ltr" className="flex items-center gap-0.5">
-          <kbd className="rounded border border-border/70 bg-muted/40 px-1 py-px font-mono text-[10px] leading-tight text-muted-foreground/70 dark:border-white/10">
-            {getCachedPlatform() === "darwin" ? "⌘" : "Ctrl"}
-          </kbd>
-          <kbd className="rounded border border-border/70 bg-muted/40 px-1 py-px font-mono text-[10px] leading-tight text-muted-foreground/70 dark:border-white/10">
-            ⏎
-          </kbd>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button variant="ghost" size="sm" onClick={closePanel}>
-            {t("common.cancel")}
-          </Button>
-          <Button size="sm" onClick={handleCreate} disabled={!canCreate}>
-            {t("dictionary.snippets.create")}
-          </Button>
-        </div>
-      </div>
-    </div>
-  );
-
   return (
     <div className={cn(PAGE_CONTENT_WIDTH_CLASS, "flex flex-col gap-3 px-6 py-5")}>
       <EditSnippetDialog
         snippet={editing}
+        creating={panelOpen}
         onOpenChange={(open) => {
-          if (!open) setEditing(null);
+          if (!open) closePanel();
         }}
         triggerExists={triggerExists}
         onSave={handleSaveEdit}
@@ -334,9 +345,6 @@ function SnippetsEditor({ listsOwner }: { listsOwner: number }): React.ReactElem
 
       {/* ─── Add snippet ─── */}
       {snippets.length > 0 && triggerInput}
-
-      {/* ─── Expansion panel ─── */}
-      {panelOpen && snippets.length > 0 && expansionPanel}
 
       {/* ─── Snippet list ─── */}
       <div
@@ -367,10 +375,7 @@ function SnippetsEditor({ listsOwner }: { listsOwner: number }): React.ReactElem
                 {t("dictionary.snippets.emptyDescription")}
               </p>
               {showEmptyInput ? (
-                <div className="mt-6 max-w-md space-y-3">
-                  {triggerInput}
-                  {panelOpen && expansionPanel}
-                </div>
+                <div className="mt-6 max-w-md space-y-3">{triggerInput}</div>
               ) : (
                 <Button className="mt-6 px-5 font-normal" onClick={() => setShowEmptyInput(true)}>
                   <Plus size={16} />

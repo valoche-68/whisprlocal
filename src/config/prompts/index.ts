@@ -1,6 +1,7 @@
 import i18n, { normalizeUiLanguage } from "../../i18n";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { en as enPrompts } from "../../locales/prompts";
+import type { EnglishVariantTarget } from "../../utils/englishSpelling";
 import { getLanguageInstruction } from "../../utils/languageSupport";
 import { splitSharedDictionaryWords } from "../../utils/snippets";
 import {
@@ -16,6 +17,7 @@ export interface ResolvePromptOptions {
   agentName: string | null;
   uiLanguage?: string;
   language?: string;
+  cleanupEnglishVariant?: EnglishVariantTarget;
   customDictionary?: string[];
   targetLanguageLabel?: string;
 }
@@ -104,13 +106,29 @@ function applySubstitutions(template: string, opts: ResolvePromptOptions): strin
   return appendLanguageAndDictionary(prompt, opts);
 }
 
+function cleanupEnglishVariantInstruction(variant: EnglishVariantTarget): string {
+  const core =
+    variant === "en-GB"
+      ? 'Use British English spelling conventions for English passages, replacing American spellings (e.g., "colour" not "color", "organise" not "organize", "centre" not "center", "defence" not "defense", "analyse" not "analyze").'
+      : 'Use American English spelling conventions for English passages, replacing British spellings (e.g., "color" not "colour", "organize" not "organise", "center" not "centre", "defense" not "defence", "analyze" not "analyse").';
+  return `${core} Keep each passage in its original language.`;
+}
+
 // The language line, then the dictionary lines, as every resolved prompt gets
 // them. Tuned cleanup models get the same lines after their own base line.
 export function appendLanguageAndDictionary(
   prompt: string,
-  opts: Pick<ResolvePromptOptions, "language" | "customDictionary" | "uiLanguage">
+  opts: Pick<
+    ResolvePromptOptions,
+    "language" | "cleanupEnglishVariant" | "customDictionary" | "uiLanguage"
+  >
 ): string {
-  const langInstruction = getLanguageInstruction(opts.language);
+  const language = opts.language?.trim().toLowerCase();
+  const variant = opts.cleanupEnglishVariant;
+  const langInstruction =
+    variant && (!language || language === "auto")
+      ? cleanupEnglishVariantInstruction(variant)
+      : getLanguageInstruction(language === "en" && variant ? variant : opts.language);
   const withLanguage = langInstruction ? `${prompt}\n\n${langInstruction}` : prompt;
   return appendDictionarySuffix(withLanguage, opts.customDictionary, opts.uiLanguage);
 }

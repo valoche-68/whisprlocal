@@ -1,6 +1,7 @@
 import { resolvePrompt, appendLanguageAndDictionary } from "./prompts/index";
 import { appendToneStyleSuffix, buildWritingStyleBlock } from "./prompts/toneStyle";
 import type { DictationToneStyle, ToneStyles, ToneAppCategory } from "./toneStyle";
+import type { EnglishVariantTarget } from "../utils/englishSpelling";
 import { SOURCE_FIDELITY_RULE } from "../helpers/sourceFidelity.js";
 import {
   CONNECTOR_NAMES,
@@ -26,13 +27,20 @@ export function getCleanupSystemPrompt(
   customDictionary?: string[],
   language?: string,
   uiLanguage?: string,
-  toneStyle?: DictationToneStyle | null
+  toneStyle?: DictationToneStyle | null,
+  cleanupEnglishVariant?: EnglishVariantTarget
 ): string {
-  const prompt = resolvePrompt("cleanup", { agentName, language, customDictionary, uiLanguage });
+  const prompt = resolvePrompt("cleanup", {
+    agentName,
+    language,
+    customDictionary,
+    uiLanguage,
+    cleanupEnglishVariant,
+  });
   // A custom cleanup prompt is the user's own instruction, which the tone's
   // priority sentence would override; Cloud cleanup skips the tone the same way.
   if (useSettingsStore.getState().customPrompts.cleanup) return prompt;
-  return appendToneStyleSuffix(prompt, toneStyle);
+  return appendDefaultCleanupLines(prompt, { language, cleanupEnglishVariant, toneStyle });
 }
 
 export interface CleanupSuffixOptions {
@@ -40,15 +48,37 @@ export interface CleanupSuffixOptions {
   language?: string;
   uiLanguage?: string;
   toneStyle?: DictationToneStyle | null;
+  cleanupEnglishVariant?: EnglishVariantTarget;
+}
+
+// British dictation habits that aren't spelling. Cleanup only, and never with a
+// custom cleanup prompt. A verbatim copy of openwhispr-api's
+// BRITISH_DICTATION_INSTRUCTION (lib/prompts.ts); change both together.
+const BRITISH_DICTATION_INSTRUCTION =
+  'In English text, write dates as 15 January 2026, write money in pounds or quid with £, and handle a dictated "full stop" as you would "period".';
+
+function appendDefaultCleanupLines(
+  prompt: string,
+  {
+    language,
+    cleanupEnglishVariant,
+    toneStyle,
+  }: Pick<CleanupSuffixOptions, "language" | "cleanupEnglishVariant" | "toneStyle">
+): string {
+  const isBritish = language === "en-GB" || cleanupEnglishVariant === "en-GB";
+  return appendToneStyleSuffix(
+    isBritish ? `${prompt}\n\n${BRITISH_DICTATION_INSTRUCTION}` : prompt,
+    toneStyle
+  );
 }
 
 /**
  * A cleanup model's own base line followed by exactly the lines the default
  * cleanup prompt gets after its base text: language, Custom Dictionary, shared
- * team dictionary, then Tone & Style.
+ * team dictionary, British dictation habits, then Tone & Style.
  */
 export function appendCleanupSuffixes(base: string, opts: CleanupSuffixOptions): string {
-  return appendToneStyleSuffix(appendLanguageAndDictionary(base, opts), opts.toneStyle);
+  return appendDefaultCleanupLines(appendLanguageAndDictionary(base, opts), opts);
 }
 
 export function getWordBoost(customDictionary?: string[]): string[] {

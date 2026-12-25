@@ -1,10 +1,10 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import AudioManager from "../helpers/audioManager";
 import logger from "../utils/logger";
 import { playStartCue, playStopCue } from "../utils/dictationCues";
 import { getSettings } from "../stores/settingsStore";
-import { expandSnippets, snippetLocale } from "../utils/snippets";
+import { expandSnippets, snippetLocale, standaloneSnippetTrigger } from "../utils/snippets";
 import { getRecordingErrorTitle, getRecordingErrorDescription } from "../utils/recordingErrors";
 import { providerErrorActions } from "../utils/describeProviderError";
 import {
@@ -32,7 +32,7 @@ import {
   buildLiveTranscriptionPreview,
   shouldShowByokStreamingPreview,
 } from "../utils/transcriptionPreview";
-import { canStartDictation } from "../utils/dictationReadiness";
+import { canStartDictation as isManagerReady } from "../utils/dictationReadiness";
 import { recordCleanupFailure } from "../stores/cleanupFailureStore";
 
 // Maps a failed selection-replacement code to its `selectionEditing.*` toast
@@ -82,7 +82,14 @@ async function loadSttConfig(manager) {
 }
 
 export const useAudioRecording = (toast, options = {}) => {
-  const { t } = useTranslation();
+  // A new translator must not tear down a live mic or detach a pending transcript.
+  const { t: translate } = useTranslation();
+  const translateRef = useRef(translate);
+  useLayoutEffect(() => {
+    translateRef.current = translate;
+  }, [translate]);
+  const t = useCallback((...args) => translateRef.current(...args), []);
+
   const [isRecording, setIsRecording] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   // The audio manager settles processing before the transcript is pasted; the
@@ -230,6 +237,11 @@ export const useAudioRecording = (toast, options = {}) => {
       );
     },
     [reportLifecycle]
+  );
+
+  const canStartDictation = useCallback(
+    (state) => !stopLockRef.current && isManagerReady(state),
+    []
   );
 
   const performStartRecording = useCallback(
@@ -412,18 +424,29 @@ export const useAudioRecording = (toast, options = {}) => {
           setIsAssistantVoice(false);
           manager?.cancelPreparedMicCapture?.();
         }
-        if (manager) reportManagerLifecycle(manager, attempt ?? recordingAttemptRef.current);
+        if (manager && !stopLockRef.current)
+          reportManagerLifecycle(manager, attempt ?? recordingAttemptRef.current);
       }
     },
     [
       t,
       toast,
       dismissDictationError,
+      canStartDictation,
       reserveRecording,
       reportManagerLifecycle,
       startMediaPauseSession,
       endMediaPauseSession,
     ]
+  );
+
+  const finishStop = useCallback(
+    (attempt) => {
+      stopLockRef.current = false;
+      setIsStopping(false);
+      if (attempt?.abandoned) reportLifecycle("idle", attempt);
+    },
+    [reportLifecycle]
   );
 
   const performStopRecording = useCallback(async () => {
@@ -434,6 +457,7 @@ export const useAudioRecording = (toast, options = {}) => {
       return true;
     }
     if (stopLockRef.current) return false;
+    const attempt = recordingAttemptRef.current;
     stopLockRef.current = true;
     try {
       if (!audioManagerRef.current) return false;
@@ -461,12 +485,24 @@ export const useAudioRecording = (toast, options = {}) => {
 
       return didStop;
     } finally {
-      stopLockRef.current = false;
-      setIsStopping(false);
+      finishStop(attempt);
     }
-  }, [endMediaPauseSession]);
+  }, [endMediaPauseSession, finishStop]);
 
   useEffect(() => {
+    if (audioManagerRef.current) {
+      // The previous manager shut down without a final state report.
+      setIsRecording(false);
+      setIsStreaming(false);
+      setIsProcessing(false);
+      setIsPreparing(false);
+      // A previous stop can still be finalizing on the shared provider.
+      setIsStopping(stopLockRef.current);
+      setIsAssistantVoice(false);
+      setMicCaptureStatus("inactive");
+      wasMicUnavailableRef.current = false;
+      setPartialTranscript("");
+    }
     audioManagerRef.current = new AudioManager();
 
     // Resolve and pin the input device now: the first hotkey press won't wait for
@@ -812,9 +848,13 @@ export const useAudioRecording = (toast, options = {}) => {
           // A selection edit must replace the model's exact result. Snippet
           // expansion is a dictation convenience and can otherwise mutate a
           // legitimate replacement that happens to contain a snippet trigger.
+          let pasteExactly = false;
           if (!result.selectionEdit?.sessionId && !outlivedAccount) {
-            result.text = expandSnippets(result.text, getSettings().snippets, {
-              locale: snippetLocale(getSettings().uiLanguage),
+            const { snippets, uiLanguage } = getSettings();
+            const standaloneTrigger = standaloneSnippetTrigger(result.text, snippets);
+            pasteExactly = standaloneTrigger !== null;
+            result.text = expandSnippets(standaloneTrigger ?? result.text, snippets, {
+              locale: snippetLocale(uiLanguage),
             });
           }
 
@@ -949,6 +989,7 @@ export const useAudioRecording = (toast, options = {}) => {
           };
 
           const pasteOptions = {
+            ...(pasteExactly ? { raw: true } : {}),
             restoreClipboard: !keepTranscriptionInClipboard,
             allowClipboardFallback: isAccessibilitySkipped(),
           };
@@ -1342,19 +1383,32 @@ export const useAudioRecording = (toast, options = {}) => {
       }
       endMediaPauseSession();
       if (audioManagerRef.current) {
-        audioManagerRef.current.cleanup();
-        if (!startLockRef.current && !audioManagerRef.current.getState().isPreparing) {
+        const manager = audioManagerRef.current;
+        manager.cleanup();
+        if (stopLockRef.current) return;
+        // Releasing during connection defers the stop to AudioManager, outside
+        // performStopRecording. Keep its reservation until that stop settles.
+        if (manager._streamingStopPromise) {
+          const attempt = recordingAttemptRef.current;
+          stopLockRef.current = true;
+          const release = () => finishStop(attempt);
+          manager._streamingStopPromise.then(release, release);
+          return;
+        }
+        if (!startLockRef.current && !manager.getState().isPreparing) {
           reportLifecycle("idle");
         } else {
-          reportManagerLifecycle(audioManagerRef.current);
+          reportManagerLifecycle(manager);
         }
       }
     };
   }, [
     toast,
     onToggle,
+    canStartDictation,
     performStartRecording,
     performStopRecording,
+    finishStop,
     dismissDictationError,
     onDictationError,
     reportLifecycle,

@@ -41,7 +41,12 @@ import { usePolicyStore } from "../stores/policyStore";
 import { startWorkspaceScopeBridge } from "../stores/workspaceScopeBridge";
 import { useEnsureDefaultWorkspace } from "../hooks/useWorkspace";
 import { usePolicySnapshot, useMeetingAutoTranscriptionCheck } from "../hooks/usePolicy";
-import { getKeytermDictionaryWords, limitBatchKeyterms } from "../utils/snippets";
+import { applyEnglishSpelling, resolveEnglishVariantTarget } from "../utils/englishSpelling";
+import {
+  getDictionaryHintWords,
+  getKeytermDictionaryWords,
+  limitBatchKeyterms,
+} from "../utils/snippets";
 import { handleMeetingRecordingRequest } from "../helpers/meetingRecordingRequest";
 import { useMeetingNoteSession } from "../hooks/useMeetingNoteSession";
 import {
@@ -726,7 +731,10 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                       currentText,
                       getEffectiveCleanupModel(),
                       agentName,
-                      route.cleanupConfig
+                      {
+                        ...route.cleanupConfig,
+                        language: settings.translationSourceLanguage || "auto",
+                      }
                     ),
                   runTranslate: (currentText: string) =>
                     ReasoningService.processText(currentText, route.model, agentName, route.config),
@@ -842,10 +850,20 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                 finalTranscription.text
               )
             );
-            if (scripted !== finalTranscription.text) {
+            const englishTarget = resolveEnglishVariantTarget(
+              outputLanguage,
+              s.englishVariantPreference,
+              scripted
+            );
+            const normalized = englishTarget
+              ? applyEnglishSpelling(scripted, englishTarget, {
+                  preserveWords: getDictionaryHintWords(s),
+                })
+              : scripted;
+            if (normalized !== finalTranscription.text) {
               const updated = await window.electronAPI.updateTranscriptionText(
                 id,
-                scripted,
+                normalized,
                 rawText
               );
               if (updated.success && updated.transcription) {

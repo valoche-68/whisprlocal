@@ -26,8 +26,9 @@ export const localProvider: InferenceProvider = {
     if (profile) {
       const systemPrompt = profile.appendsCleanupSuffixes
         ? appendCleanupSuffixes(profile.systemPrompt, {
-            customDictionary: ctx.getCustomDictionary(),
-            language: ctx.getPreferredLanguage(),
+            customDictionary: ctx.getCustomDictionary(config.extraDictionaryWords),
+            language: config.language ?? ctx.getPreferredLanguage(),
+            cleanupEnglishVariant: config.cleanupEnglishVariant,
             uiLanguage: ctx.getUiLanguage(),
             toneStyle: config.toneStyle,
           })
@@ -57,7 +58,8 @@ export const localProvider: InferenceProvider = {
       return cleaned;
     }
 
-    const systemPrompt = config.systemPrompt || ctx.getSystemPrompt(agentName, config.toneStyle);
+    const systemPrompt =
+      config.systemPrompt || ctx.getSystemPrompt(agentName, config.toneStyle, config);
     const userContent = config.systemPrompt ? text : wrapCleanupTranscript(text);
     const result = await window.electronAPI.processLocalReasoning(userContent, model, agentName, {
       ...config,

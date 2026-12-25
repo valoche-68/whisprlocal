@@ -120,7 +120,7 @@ function ComputerCard({
       t("onboarding.rehaul.localSetup.computer.graphics"),
       appleChip
         ? t("onboarding.rehaul.localSetup.computer.builtIn")
-        : (profile.graphicsName ?? profile.nvidia?.name ?? DASH),
+        : (profile.graphicsName ?? profile.gpu?.name ?? DASH),
     ],
   ];
 

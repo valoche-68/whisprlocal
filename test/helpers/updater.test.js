@@ -613,3 +613,19 @@ test("managed and portable Linux update states do not regress through UpdateMana
   assert.deepEqual(portable.calls, []);
   portable.manager.cleanup();
 });
+
+test("a cancelled note save leaves the staged Linux update available", async () => {
+  const updater = makeAutoUpdater();
+  let installs = 0;
+  updater.quitAndInstall = () => installs++;
+  const manager = createUpdateManager(updater);
+  manager.updateDownloaded = true;
+  manager.saveBeforeInstall = async () => false;
+  assert.equal((await manager.installUpdate()).cancelled, true);
+  assert.equal(manager.isInstalling, false);
+  assert.equal(installs, 0);
+  manager.saveBeforeInstall = async (install) => install();
+  assert.equal((await manager.installUpdate()).success, true);
+  assert.equal(installs, 1);
+  manager.cleanup();
+});

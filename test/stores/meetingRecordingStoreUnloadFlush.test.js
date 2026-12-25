@@ -251,9 +251,7 @@ test("a recording note restored after a denied delete is saved again", async (t)
 test("a resumed recording's unload keeps the transcript it resumed from", async (t) => {
   const { api, listeners, writes } = createElectronAPI();
   const { store, unload } = await loadStore(t, api);
-  const seedSegments = [
-    { id: "seed-1", text: "from the first half", source: "mic", timestamp: 1 },
-  ];
+  const seedSegments = [{ id: "seed-1", text: "from the first half", source: "mic", timestamp: 1 }];
   assert.equal(await store.startRecording({ ...START_ARGS, seedSegments }), true);
   listeners.segment(final("from the second half"));
   writes.length = 0;
@@ -295,3 +293,75 @@ for (const [name, updateNote] of [
     await store.stopRecording();
   });
 }
+
+// Quit ends in app.exit, which skips beforeunload, so main asks for the save itself.
+test("a quit mid-recording writes the live transcript and waits for it", async (t) => {
+  const { api, listeners, writes } = createElectronAPI();
+  const { store } = await loadStore(t, api);
+  assert.equal(await store.startRecording(START_ARGS), true);
+  listeners.segment(final("said after the last save"));
+  writes.length = 0;
+  const { updateNote } = api;
+  let finish;
+  api.updateNote = async (...args) => {
+    await new Promise((resolve) => (finish = resolve));
+    return updateNote(...args);
+  };
+
+  const quit = globalThis.window.saveLiveTranscript();
+  await settle();
+  assert.equal(transcriptWrites(writes).length, 0);
+  finish();
+  await quit;
+  const flushed = transcriptWrites(writes);
+  assert.equal(flushed.length, 1);
+  assert.match(flushed[0][1].transcript, /said after the last save/);
+});
+
+test("quit waits for the remaining backlog after an early stop write", async (t) => {
+  const gate = Promise.withResolvers();
+  const { api, listeners, writes } = createElectronAPI({
+    stopResult: () => gate.promise,
+  });
+  const { store } = await loadStore(t, api);
+  await store.startRecording(START_ARGS);
+  listeners.segment(final("Early words"));
+  const stopped = store.stopRecording();
+  await new Promise((resolve) => setImmediate(resolve));
+  const quitting = window.saveLiveTranscript();
+  listeners.segment(final("Final words"));
+  gate.resolve({ success: true, transcript: "Early words Final words" });
+  await stopped;
+  assert.equal(await quitting, true);
+  assert.deepEqual(
+    JSON.parse(transcriptWrites(writes).at(-1)[1].transcript).map((row) => row.text),
+    ["Early words", "Final words"]
+  );
+  assert.equal(listeners.segment, null);
+});
+
+test("quit retries a failed stop write without replacing a later edit", async (t) => {
+  const { api, listeners } = createElectronAPI();
+  let stored = null;
+  let copy = null;
+  api.getNote = async () => ({ id: NOTE_ID, transcript: stored });
+  api.getNoteWriteGuard = async () => ({ accountId: null, authGeneration: 0 });
+  api.updateNote = async () => ({ success: false, error: "write failed" });
+  api.saveNote = async (...args) => {
+    copy = args[7];
+    return { success: true, note: { id: 44 } };
+  };
+  const { store } = await loadStore(t, api);
+  await store.startRecording(START_ARGS);
+  listeners.segment(final("Recording to keep"));
+  await store.stopRecording();
+  assert.equal(await window.saveLiveTranscript(), false);
+  stored = "Edit made later";
+  api.updateNote = async (_id, patch) => {
+    stored = patch.transcript;
+    return { success: true };
+  };
+  assert.equal(await window.saveLiveTranscript(), true);
+  assert.equal(stored, "Edit made later");
+  assert.match(copy, /Recording to keep/);
+});

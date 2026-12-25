@@ -73,6 +73,11 @@ async function mountPromptStudio(t, { kind = "cleanup", settings = {}, processTe
   });
 
   const { useSettingsStore } = await vite.ssrLoadModule("/stores/settingsStore.ts");
+  const { usePolicyStore } = await vite.ssrLoadModule("/stores/policyStore.ts");
+  usePolicyStore.setState({ status: "unmanaged", policy: null, appVersion: "0.5.2" });
+
+  const { default: PromptStudio } = await vite.ssrLoadModule("/components/ui/PromptStudio.tsx");
+
   useSettingsStore.setState({
     useCleanupModel: true,
     cleanupMode: "self-hosted",
@@ -91,12 +96,9 @@ async function mountPromptStudio(t, { kind = "cleanup", settings = {}, processTe
     translationRemoteUrl: "",
     translationModel: "",
     translationTargetLanguage: "fr",
+    snippets: [{ trigger: "PrivateTrigger", replacement: "Hidden" }],
     ...settings,
   });
-  const { usePolicyStore } = await vite.ssrLoadModule("/stores/policyStore.ts");
-  usePolicyStore.setState({ status: "unmanaged", policy: null, appVersion: "0.5.2" });
-
-  const { default: PromptStudio } = await vite.ssrLoadModule("/components/ui/PromptStudio.tsx");
 
   let tree;
   function Harness() {
@@ -182,6 +184,7 @@ test("Prompt Studio dictationAgent and translate forward self-hosted lanUrl and 
     assert.equal(studio.reasoningCalls[0][1], "qwen3-self-hosted");
     assert.equal(studio.reasoningCalls[0][3].lanUrl, "https://agent.example.org/v1");
     assert.equal(studio.reasoningCalls[0][3].customApiKey, "agent-secret");
+    assert.doesNotMatch(studio.reasoningCalls[0][3].systemPrompt, /PrivateTrigger/);
     assert.equal(studio.reasoningCalls[0][3].requiresAgent, true);
   });
 
@@ -201,6 +204,7 @@ test("Prompt Studio dictationAgent and translate forward self-hosted lanUrl and 
     assert.equal(studio.reasoningCalls[0][1], "gemma-self-hosted");
     assert.equal(studio.reasoningCalls[0][3].lanUrl, "https://translate.example.org/v1");
     assert.equal(studio.reasoningCalls[0][3].customApiKey, "translate-secret");
+    assert.doesNotMatch(studio.reasoningCalls[0][3].systemPrompt, /PrivateTrigger/);
   });
 });
 

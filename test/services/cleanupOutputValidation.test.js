@@ -63,47 +63,44 @@ test("cleanup validates completed provider output using the request's prompt set
     }
   );
 
-  await t.test(
-    "Cloud, Anthropic, enterprise, Gemini and Custom providers share validation",
-    async () => {
-      setCustomPrompt("");
-      window.electronAPI.cloudReason = async () => ({ success: true, text: DUPLICATE });
-      window.electronAPI.processAnthropicReasoning = async () => ({
-        success: true,
-        text: DUPLICATE,
-      });
-      window.electronAPI.processEnterpriseReasoning = async () => ({
-        success: true,
-        text: DUPLICATE,
-      });
-      window.electronAPI.getGeminiKey = async () => "synthetic-key";
-      const originalFetch = globalThis.fetch;
-      t.after(() => {
-        globalThis.fetch = originalFetch;
-      });
-      globalThis.fetch = async () =>
-        new Response(
-          JSON.stringify({
-            choices: [{ message: { content: DUPLICATE }, finish_reason: "stop" }],
-            candidates: [{ content: { parts: [{ text: DUPLICATE }] }, finishReason: "STOP" }],
-          }),
-          { headers: { "Content-Type": "application/json" } }
-        );
-      for (const config of [
-        { provider: "openwhispr" },
-        { provider: "anthropic" },
-        { provider: "bedrock" },
-        { provider: "gemini" },
-        {
-          provider: "custom",
-          baseUrl: "https://cleanup.example.test/v1/chat/completions",
-          customApiKey: "synthetic-key",
-        },
-      ]) {
-        await assert.rejects(process(config), { code: "CLEANUP_OUTPUT_INVALID" }, config.provider);
-      }
+  await t.test("local policy rejects remote providers before cleanup validation", async () => {
+    setCustomPrompt("");
+    window.electronAPI.cloudReason = async () => ({ success: true, text: DUPLICATE });
+    window.electronAPI.processAnthropicReasoning = async () => ({
+      success: true,
+      text: DUPLICATE,
+    });
+    window.electronAPI.processEnterpriseReasoning = async () => ({
+      success: true,
+      text: DUPLICATE,
+    });
+    window.electronAPI.getGeminiKey = async () => "synthetic-key";
+    const originalFetch = globalThis.fetch;
+    t.after(() => {
+      globalThis.fetch = originalFetch;
+    });
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: DUPLICATE }, finish_reason: "stop" }],
+          candidates: [{ content: { parts: [{ text: DUPLICATE }] }, finishReason: "STOP" }],
+        }),
+        { headers: { "Content-Type": "application/json" } }
+      );
+    for (const config of [
+      { provider: "openwhispr" },
+      { provider: "anthropic" },
+      { provider: "bedrock" },
+      { provider: "gemini" },
+      {
+        provider: "custom",
+        baseUrl: "https://cleanup.example.test/v1/chat/completions",
+        customApiKey: "synthetic-key",
+      },
+    ]) {
+      await assert.rejects(process(config), { code: "LOCAL_ONLY" }, config.provider);
     }
-  );
+  });
 
   await t.test("history retry keeps the raw row on rejected cleanup, flags partials", async () => {
     setCustomPrompt("");
@@ -180,6 +177,9 @@ test("cleanup validates completed provider output using the request's prompt set
       hasTextContent: (text) => typeof text === "string" && text.trim().length > 0,
       applyChineseScript: async (text) => text,
       resolveChineseScriptTarget: () => null,
+      ...(await vite.ssrLoadModule("/utils/englishSpelling.js")),
+      getDictionaryHintWords: (await vite.ssrLoadModule("/utils/snippets.ts"))
+        .getDictionaryHintWords,
       updateInStore: (value) => {
         displayedRow = value;
       },
@@ -212,13 +212,13 @@ test("cleanup validates completed provider output using the request's prompt set
     const shown = () => toasts.map((toast) => ({ ...toast }));
     assert.deepEqual(shown(), [{ title: "controlPanel.history.retrySuccess" }]);
 
-    // A provider rewrite is saved with its verbatim source when workspace policy allows it.
-    useSettingsStore.setState({ useCleanupModel: true, toneStyleEnabled: false });
+    // WhisprLocal cleans the raw retry locally, ignoring any provider rewrite.
     window.electronAPI.retryTranscription = async () => ({
       success: true,
       transcription: row,
-      cleanedText: CLEAN,
+      cleanedText: DUPLICATE,
     });
+    window.electronAPI.processLocalReasoning = async () => ({ success: true, text: CLEAN });
     window.electronAPI.updateTranscriptionText = async (id, text, rawText) => {
       assert.deepEqual([id, text, rawText], [row.id, CLEAN, RAW]);
       return { success: true, transcription: { ...row, text } };
@@ -226,34 +226,25 @@ test("cleanup validates completed provider output using the request's prompt set
     await retry(row.id);
     assert.equal(displayedRow.text, CLEAN);
 
-    // A bad provider rewrite must leave the retry's raw row intact.
-    const validRetry = window.electronAPI.retryTranscription;
+    window.electronAPI.processLocalReasoning = async () => ({ success: true, text: RAW });
+
+    useSettingsStore.setState({ preferredLanguage: "en-GB", customDictionary: ["favorite"] });
+    const englishRow = { ...row, text: "My favorite color", raw_text: "My favorite color" };
     window.electronAPI.retryTranscription = async () => ({
       success: true,
-      transcription: row,
-      cleanedText: DUPLICATE,
+      transcription: englishRow,
     });
-    toasts.length = 0;
-    await retry(row.id);
-    assert.strictEqual(displayedRow, row);
-    assert.ok(
-      toasts.some(
-        (toast) => toast.description === "hooks.audioRecording.errorDescriptions.cleanupDuplicated"
-      )
-    );
-    window.electronAPI.retryTranscription = validRetry;
-
-    // If policy changes after transcription, discard the returned rewrite.
-    const { managedPolicy } = require("../helpers/harness/policyFixtures");
-    usePolicyStore.setState({
-      status: "managed",
-      policy: managedPolicy({
-        llm: { allowedModes: ["local", "providers"], allowedByokProviders: ["openai"] },
-      }),
+    window.electronAPI.processLocalReasoning = async () => ({
+      success: true,
+      text: englishRow.text,
     });
+    window.electronAPI.updateTranscriptionText = async (id, text, rawText) => {
+      assert.deepEqual([id, text, rawText], [row.id, "My favorite colour", englishRow.raw_text]);
+      return { success: true, transcription: { ...englishRow, text } };
+    };
     await retry(row.id);
-    assert.strictEqual(displayedRow, row);
-    usePolicyStore.setState({ status: "unmanaged", policy: null });
+    assert.equal(displayedRow.text, "My favorite colour");
+    window.electronAPI.processLocalReasoning = async () => ({ success: true, text: RAW });
 
     // A partial result must say so, as dictation does, while still confirming the
     // retry or recovery the user asked for.
@@ -274,5 +265,33 @@ test("cleanup validates completed provider output using the request's prompt set
         JSON.stringify(options)
       );
     }
+  });
+
+  await t.test("dictionary prompt-copy leak fails local cleanup", async () => {
+    setCustomPrompt("");
+    useSettingsStore.setState({
+      customDictionary: ["OpenWhispr", "Parakeet", "Electron"],
+      snippets: [{ trigger: "Review this PR", replacement: "Critically review this PR." }],
+      sharedDictionaryHints: { space: ["GCP", "SOTA", "SOC2"], workspace: [] },
+    });
+    const raw = "it says you can search open or type in a URL";
+    const leakedPersonal =
+      "It says you can search OpenWhispr, Parakeet, Electron, or type in a URL.";
+
+    window.electronAPI.processLocalReasoning = async () => ({
+      success: true,
+      text: leakedPersonal,
+    });
+
+    await assert.rejects(
+      service.processText(raw, "openwhispr-text-edit-2b-v1-q4_k_m", null, {
+        provider: "local",
+        inferenceScope: "dictationCleanup",
+      }),
+      {
+        code: "CLEANUP_OUTPUT_INVALID",
+        messageKey: "hooks.audioRecording.errorDescriptions.cleanupDictionaryLeak",
+      }
+    );
   });
 });

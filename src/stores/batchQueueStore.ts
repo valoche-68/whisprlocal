@@ -305,6 +305,7 @@ export function processBatchQueue(
         segments: transcriptionResult.segments,
       });
 
+      if (run !== runId) return;
       if (noteRes.success && noteRes.note) {
         updateItem(item.id, {
           status: "done",
@@ -334,20 +335,23 @@ export function processBatchQueue(
   };
 
   (async () => {
-    const processed = new Set<string>();
-    let next: QueueItem | undefined;
-    while (
-      run === runId &&
-      !refusedByPolicy &&
-      (next = useBatchQueueStore
-        .getState()
-        .queue.find((i) => i.status === "queued" && !processed.has(i.id)))
-    ) {
-      processed.add(next.id);
-      await processItem(next);
-    }
-    if (run === runId) {
-      useBatchQueueStore.setState({ isProcessing: false });
+    try {
+      const processed = new Set<string>();
+      let next: QueueItem | undefined;
+      while (
+        run === runId &&
+        !refusedByPolicy &&
+        (next = useBatchQueueStore
+          .getState()
+          .queue.find((i) => i.status === "queued" && !processed.has(i.id)))
+      ) {
+        processed.add(next.id);
+        await processItem(next);
+      }
+    } finally {
+      if (run === runId) {
+        useBatchQueueStore.setState({ isProcessing: false });
+      }
     }
   })();
 }

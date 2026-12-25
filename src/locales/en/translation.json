@@ -11,7 +11,12 @@
       "chineseScriptDescription": "When Chinese is detected, convert dictated transcripts to Simplified or Traditional characters. Spoken Chinese is the same either way; Whisper only returns one script.",
       "chineseScriptAsTranscribed": "Keep as transcribed",
       "chineseScriptSimplified": "Simplified (简体)",
-      "chineseScriptTraditional": "Traditional (繁體)"
+      "chineseScriptTraditional": "Traditional (繁體)",
+      "englishVariantLabel": "English spelling (dictation)",
+      "englishVariantDescription": "When English is detected, use British or American English spelling conventions for dictated transcripts.",
+      "englishVariantAsTranscribed": "Keep as transcribed",
+      "englishVariantBritish": "British English (UK)",
+      "englishVariantAmerican": "American English (US)"
     },
     "noteFiles": {
       "title": "Save notes as files",
@@ -55,6 +60,25 @@
         "title": "Identify and label speakers",
         "description": "When off, transcripts show \"You\" and \"Others\""
       }
+    },
+    "localImport": {
+      "title": "Import files",
+      "description": "Choose a format and exported files. Review the preview before adding them to your local data.",
+      "format": "Import format",
+      "generic": "CSV, JSON, TXT, YAML, Markdown or subtitles",
+      "choose": "Choose files",
+      "preview": "Review import",
+      "notes": "Notes",
+      "dictionary": "Dictionary words",
+      "snippets": "Snippets",
+      "skipped": "Items already present or beyond the dictionary limit ({{count}})",
+      "warnings": "The files had reading issues ({{count}}). Some items may be missing.",
+      "confirm": "Import",
+      "nothing": "No new items to import.",
+      "failed": "Could not import these files. Check their format and size, then try again.",
+      "expired": "The preview expired. Select your files again.",
+      "limit": "Selection too large. Import fewer files at a time.",
+      "done": "Import complete"
     }
   },
   "tray": {
@@ -95,6 +119,14 @@
         "url": "URL: {{url}}",
         "hint": "Try reinstalling the app or launching with --log-level=debug."
       }
+    },
+    "unsavedChanges": {
+      "title": "Unsaved changes",
+      "message": "Some of your latest changes aren't saved",
+      "detail": "WhisprLocal couldn't save your latest note edits or meeting transcript. Keep it open to copy them somewhere safe, or quit and lose them.",
+      "retryDetail": "WhisprLocal couldn't save your latest note edits or meeting transcript while quitting. Try saving again, or quit and lose them.",
+      "stay": "Keep WhisprLocal Open",
+      "quit": "Quit Anyway"
     }
   },
   "startup": {
@@ -1102,7 +1134,9 @@
         "providerKeyMissing": "No API key is set for your transcription provider. Add it in Settings → Speech to Text.",
         "cleanupTruncated": "The AI model ran out of room before it finished cleaning up your dictation.",
         "cleanupDuplicated": "AI cleanup repeated the transcript. The original text was kept.",
-        "cleanupEmptyReply": "The AI model returned an empty reply instead of the cleaned-up dictation."
+        "cleanupEmptyReply": "The AI model returned an empty reply instead of the cleaned-up dictation.",
+        "cleanupDictionaryLeak": "AI cleanup inserted unrelated dictionary terms. The original text was kept.",
+        "cleanupUnexpectedSnippet": "AI cleanup inserted an unspoken snippet trigger. The original text was kept."
       },
       "translationFallback": {
         "unreachableTitle": "Translation unavailable",
@@ -4883,6 +4917,10 @@
         "title": "Recording moved to a new note",
         "description": "“{{title}}” was deleted during the recording. The transcript is saved in a new note in Private.",
         "open": "Open note"
+      },
+      "localTranscriptionLagging": {
+        "title": "Local transcription is falling behind",
+        "description": "Audio is still being recorded and transcribed in chunks, but live lines may appear delayed. If this keeps happening, choose a faster local model in Settings for your next recording."
       }
     },
     "meetingPill": {
@@ -5217,7 +5255,11 @@
         "signoffTrigger": "Sign off",
         "signoffText": "Best, Alex · alex@example.com"
       },
-      "addPlaceholder": "Add a trigger phrase — \"investor ask\", \"cal link\""
+      "addPlaceholder": "Add a trigger phrase — \"investor ask\", \"cal link\"",
+      "expandEditor": "Expand editor",
+      "collapseEditor": "Collapse editor",
+      "writeTab": "Write",
+      "previewTab": "Preview"
     },
     "emptyTitle": "Add words to your dictionary",
     "emptyDescription": "Add words for {{agentName}} to always get right: names, tools, acronyms.",

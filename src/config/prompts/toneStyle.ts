@@ -33,8 +33,11 @@ const APP_CATEGORY_INSTRUCTIONS: Partial<Record<ToneAppCategory, string>> = {
     "The text is an email. Keep a dictated greeting, paragraphs and sign-off on their own lines, and never add a greeting or sign-off that was not dictated.",
 };
 
+const KEEP_ADDRESS_UNLESS_ASKED =
+  'Keep each "you" form already in the text (such as du/Sie, tu/vous or tú/usted) as it is unless asked to change it.';
+
 const TONE_PRIORITY_INSTRUCTION =
-  "This tone overrides any instruction to keep the speaker's tone, voice, style, wording or formality, and it sets capitalization and punctuation; names, acronyms and dictionary terms keep their exact spelling and capitalization. It never changes meaning or intent. Every other cleanup rule still applies.";
+  'This tone overrides any instruction to keep the speaker\'s tone, voice, style, wording or formality, and it sets capitalization and punctuation; names, acronyms and dictionary terms keep their exact spelling and capitalization. It never changes meaning, intent, or which "you" is used (keep each du/Sie, tu/vous, tú/usted as spoken). Every other cleanup rule still applies.';
 
 // Appended last, after the language and dictionary suffixes, as the server does.
 export function appendToneStyleSuffix(prompt: string, toneStyle?: DictationToneStyle | null) {
@@ -88,7 +91,7 @@ const KEEP_NAMES =
 const KEEP_CODE =
   "A tone applies to prose only: code and commands, with their strings and comments, are never restyled.";
 
-const WRITING_STYLE_RULES = `${KEEP_NAMES} ${KEEP_CODE} Never sign or add a name to a personal or work message. Never use em dashes in text written as the user's own words. A tone the user asks for always wins.`;
+const WRITING_STYLE_RULES = `${KEEP_NAMES} ${KEEP_ADDRESS_UNLESS_ASKED} ${KEEP_CODE} Never sign or add a name to a personal or work message. Never use em dashes in text written as the user's own words. A tone the user asks for always wins.`;
 
 function writingKindList(tones: ToneStyles): string[] {
   return TONE_APP_CATEGORIES.map(
@@ -127,5 +130,5 @@ export function buildWritingStyleBlock(
 // For an in-place edit of selected text: only a rewrite the user asked for
 // without a tone takes the style of the app the selection is in.
 export function selectionEditToneSentence(toneStyle: DictationToneStyle): string {
-  return `If the instruction asks you to rewrite, reword or draft the text and names no tone, write it in the user's ${WRITING_KINDS[toneStyle.appCategory].style} style: ${TONE_RULES[toneStyle.tone]} ${KEEP_NAMES} ${KEEP_CODE}`;
+  return `If the instruction asks you to rewrite, reword or draft the text and names no tone, write it in the user's ${WRITING_KINDS[toneStyle.appCategory].style} style: ${TONE_RULES[toneStyle.tone]} ${KEEP_NAMES} ${KEEP_ADDRESS_UNLESS_ASKED} ${KEEP_CODE}`;
 }

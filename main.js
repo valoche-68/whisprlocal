@@ -203,6 +203,18 @@ const LinuxPortalAudioManager = require("./src/helpers/linuxPortalAudioManager")
 const WindowsLoopbackAudioManager = require("./src/helpers/windowsLoopbackAudioManager");
 const MeetingAecManager = require("./src/helpers/meetingAecManager");
 const MeetingDetectionEngine = require("./src/helpers/meetingDetectionEngine");
+const { createQuitSave } = require("./src/helpers/quitSave");
+const quitSave = createQuitSave({
+  getPage: () =>
+    isLiveWindow(windowManager?.controlPanelWindow) ? windowManager.controlPanelWindow : null,
+  // Reset app data closes the database before it restarts the app.
+  canSave: () =>
+    ipcHandlers?.isAppResetting !== true && ipcHandlers?.databaseManager?.db?.open !== false,
+  showMessageBox: (...args) => dialog.showMessageBox(...args),
+  t: (key) => i18nMain.t(key),
+  onStay: () => void windowManager.showControlPanel(),
+});
+
 const { i18nMain, changeLanguage } = require("./src/helpers/i18nMain");
 const { ensureYdotool } = require("./src/helpers/ensureYdotool");
 const sidecarRegistry = require("./src/helpers/sidecarRegistry");
@@ -438,6 +450,7 @@ function initializeCoreManagers() {
   windowManager.meetingDetectionEngine = meetingDetectionEngine;
   calendarReminderScheduler.meetingDetectionEngine = meetingDetectionEngine;
   updateManager = new UpdateManager();
+  updateManager.setQuitSave(quitSave.leave);
   updateManager.setWindowManager(windowManager);
   windowsKeyManager = new WindowsKeyManager();
   linuxKeyManager = new LinuxKeyManager();
@@ -489,9 +502,11 @@ function initializeCoreManagers() {
     getSemanticSearch: () => semanticSearch,
     getTrayManager: () => trayManager,
   });
+  ipcHandlers.saveBeforeRelaunch = quitSave.leave;
 }
 
 function registerSidecars() {
+  sidecarRegistry.register("local-speech-vad", () => ipcHandlers?._releaseLocalSpeechVad?.());
   if (whisperManager) sidecarRegistry.register("whisper", () => whisperManager.stopServer());
   if (parakeetManager) sidecarRegistry.register("parakeet", () => parakeetManager.stopServer());
   if (diarizationManager) {
@@ -1585,8 +1600,20 @@ if (gotSingleInstanceLock) {
   });
 
   let isShuttingDown = false;
-  app.on("before-quit", (event) => {
-    if (isShuttingDown) return;
+  app.prependListener("before-quit", (event) => {
+    if (isShuttingDown) {
+      // Letting a second quit through would close the windows while the first still waits on them.
+      if (!updateManager?.isQuittingForUpdate) event.preventDefault();
+      return;
+    }
+    // Nothing is shut down until the pages' work is saved, so the user can still stay.
+    if (!updateManager?.isQuittingForUpdate && quitSave.needed()) {
+      event.preventDefault();
+      void quitSave.leave(() => app.quit());
+      return;
+    }
+    const lossAccepted = quitSave.lossAccepted();
+
     isShuttingDown = true;
     if (updateManager && updateManager.isQuittingForUpdate) {
       // Quit must proceed for the installer to run, so no preventDefault;
@@ -1597,10 +1624,18 @@ if (gotSingleInstanceLock) {
     }
     event.preventDefault();
     const cliBridgeStopped = beginTeardown();
-    Promise.allSettled([sidecarRegistry.shutdownAll(), cliBridgeStopped]).finally(() => {
-      ipcHandlers?._noteFilesSync?.flushSync();
-      app.exit(0);
-    });
+    Promise.allSettled([sidecarRegistry.shutdownAll(), cliBridgeStopped])
+      .then(() => quitSave.finish(lossAccepted))
+      .then(async () => {
+        ipcHandlers?._noteFilesSync?.flushSync();
+        await updateManager?.applyManagedUpdateAtExit();
+      })
+      .catch((error) => {
+        console.error("Could not finalize shutdown", error);
+      })
+      .finally(() => {
+        app.exit(0);
+      });
   });
 }
 

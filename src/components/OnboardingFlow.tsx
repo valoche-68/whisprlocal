@@ -561,6 +561,9 @@ export default function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
       settings.setPreferredLanguage(
         settings.spokenLanguages.length === 1 ? settings.spokenLanguages[0] : "auto"
       );
+      const writesBritish =
+        settings.spokenLanguages.includes("en-GB") && !settings.spokenLanguages.includes("en-US");
+      settings.setEnglishVariantPreference(writesBritish ? "en-GB" : "as-transcribed");
     } else if (currentStepId === "dictation-hotkey") {
       const registered = await registerHotkey(withExtraDictationHotkeys(dictationHotkey));
       if (!registered) {

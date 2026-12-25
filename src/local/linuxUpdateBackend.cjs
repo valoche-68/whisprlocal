@@ -4,6 +4,7 @@ const path = require("node:path");
 const { execFile, spawn } = require("node:child_process");
 const { app, net } = require("electron");
 const updates = require("./archiveUpdates.cjs");
+const { isSavingBeforeQuit } = require("../helpers/quitSave");
 
 function managedInstallationBase(executable) {
   const versions = path.dirname(path.dirname(executable));
@@ -50,6 +51,7 @@ class LinuxUpdateBackend extends EventEmitter {
     this.isDownloading = false;
     this.pendingCheck = null;
     app.on("before-quit", () => {
+      if (this.deferManagedApply || isSavingBeforeQuit()) return;
       if (this.autoInstallOnAppQuit && this.staged && this.isManaged && !this.isApplying) {
         this.launchApplier({ relaunch: false }).catch((err) => {
           if (this.listenerCount("error") > 0) this.emit("error", err);
@@ -119,6 +121,17 @@ class LinuxUpdateBackend extends EventEmitter {
       this.isDownloading = false;
     }
   }
+  deferManagedUpdateUntilExit() {
+    this.deferManagedApply = true;
+  }
+
+  async applyManagedUpdateAtExit() {
+    if (!this.deferManagedApply || !this.isManaged || !this.staged || this.isApplying) return;
+    if (this.pendingRelaunch === undefined && !this.autoInstallOnAppQuit) return;
+    await this.launchApplier({ relaunch: this.pendingRelaunch ?? false });
+    this.pendingRelaunch = undefined;
+  }
+
   quitAndInstall(_isSilent = false, isForceRunAfter = true) {
     const shouldRelaunch = isForceRunAfter !== false;
     if (!this.staged) throw new Error("No staged update");
@@ -158,6 +171,19 @@ class LinuxUpdateBackend extends EventEmitter {
       });
     }
     if (!this.isManaged) throw new Error("This installation does not support automatic updates");
+    if (this.deferManagedApply) {
+      if (this.isApplying || this.pendingRelaunch !== undefined) {
+        throw new Error("Update installation already in progress");
+      }
+      this.pendingRelaunch = shouldRelaunch;
+      try {
+        app.quit();
+      } catch (error) {
+        this.pendingRelaunch = undefined;
+        throw error;
+      }
+      return Promise.resolve();
+    }
     return this.launchApplier({ relaunch: shouldRelaunch }).then(() => app.quit());
   }
   async launchApplier({ relaunch = true } = {}) {

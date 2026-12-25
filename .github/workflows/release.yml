@@ -58,6 +58,7 @@ jobs:
           ONNXRUNTIME_NODE_INSTALL: skip
       - run: |
           test -x dist/linux-unpacked/resources/bin/linux-text-monitor
+          ELECTRON_RUN_AS_NODE=1 dist/linux-unpacked/whisprlocal-app scripts/whisprlocal/check-packaged-vad.cjs
           dist/linux-unpacked/resources/bin/qdrant-linux-x64 --version
       - run: |
           cd dist

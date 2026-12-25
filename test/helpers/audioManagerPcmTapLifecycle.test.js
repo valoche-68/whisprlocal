@@ -1,3 +1,4 @@
+const { deferred } = require("./harness/deferred");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { loadAudioManager } = require("./harness/audioManager");
@@ -304,5 +305,45 @@ for (const [label, settings, resolution, previews] of [
       assert.equal(manager._previewProcessor.options?.channelCount, 1);
       assert.equal(manager._previewProcessor.options?.channelCountMode, "explicit");
     }
+  });
+}
+
+for (const outcome of ["loads", "fails"]) {
+  test(`a preview worklet that ${outcome} after cleanup cannot restart capture`, async (t) => {
+    const { AudioManager, window } = await loadWithSettings(t, {
+      ...offlineLocal,
+      showTranscriptionPreview: true,
+    });
+    const loading = deferred();
+    const moduleReady = Promise.withResolvers();
+    globalThis.AudioContext = class extends globalThis.AudioContext {
+      constructor() {
+        super();
+        this.audioWorklet.addModule = () => {
+          loading.resolve();
+          return moduleReady.promise;
+        };
+      }
+    };
+    const manager = new AudioManager();
+    t.after(() => manager.teardownSpeechGate());
+    manager._startPcmTap = () => null;
+    manager.getAudioConstraints = async () => ({ audio: true });
+    manager.createBatchRecorder = (stream) => {
+      manager.mediaRecorder = { state: "recording", stream, stop() {} };
+    };
+    const preview = t.mock.fn();
+    window.electronAPI.startDictationPreview = preview;
+    const recovery = t.mock.method(manager, "beginMicRecovery", async () => {});
+
+    const starting = manager.startRecording();
+    await loading.promise;
+    manager.cleanup();
+    if (outcome === "loads") moduleReady.resolve();
+    else moduleReady.reject(new Error("context closed"));
+
+    assert.equal(await starting, false);
+    assert.equal(preview.mock.callCount(), 0);
+    assert.equal(recovery.mock.callCount(), 0);
   });
 }

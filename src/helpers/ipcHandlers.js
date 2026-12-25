@@ -257,6 +257,9 @@ const {
 const { fragmentFilterLanguages, isWrongScriptFragment } = require("./meetingFragmentFilter");
 const {
   localBufferEntry,
+  MAX_FRESH_CHUNK_MS,
+  silenceEchoWindows,
+  bufferEntriesDurationMs,
   describeLocalChunk,
   takeReadyLocalChunk,
   deduplicateChunkSeam,
@@ -267,6 +270,9 @@ const {
   MEETING_MIC_SILENCE_RMS,
   MEETING_MIC_SILENCE_PEAK,
 } = require("./meetingMicGate");
+const { DEFAULT_VAD_MIN_SPEECH_FRAMES, createSileroVadSession } = require("./sileroVadSession");
+const { createRollingPreviewBuffer } = require("./rollingPreviewBuffer");
+
 const { deriveDetectorPreferences } = require("./meetingDetectionPreferencePolicy");
 const { resolveDiarizationInput } = require("./meetingDiarizationInput");
 const { applySmartSpacing } = require("./smartSpacing");
@@ -2638,6 +2644,19 @@ class IPCHandlers {
   }
 
   setupHandlers() {
+    const localSpeechVad = createSileroVadSession({
+      getVadModelPath: () => {
+        const vadPath = this.diarizationManager?.getVadModelPath?.();
+        return typeof vadPath === "string" ? vadPath : null;
+      },
+    });
+    const dictationPreviewVadStream = localSpeechVad.createStream();
+    const meetingLocalVadStreams = {
+      mic: localSpeechVad.createStream(),
+      system: localSpeechVad.createStream(),
+    };
+    this._releaseLocalSpeechVad = () => localSpeechVad.release();
+
     this._remoteStreamPolicies = new Map();
     this._retireAccountProductStreams = (accountId) => {
       this.googleCalendarManager?.stop();
@@ -4109,7 +4128,7 @@ class IPCHandlers {
         const noteIds = result.noteIds ?? [];
         setImmediate(() => {
           for (const folderId of result.folderIds ?? [id]) {
-            broadcastToWindows("folder-deleted", { id: folderId, noteIds });
+            broadcastToWindows("folder-deleted", { id: folderId, noteIds, deletedHere: true });
           }
         });
       }
@@ -6110,8 +6129,38 @@ class IPCHandlers {
       });
 
       try {
+        const { speechGate, ...transcribeOptions } = options;
+        if (speechGate && !transcribeOptions.cacheOnly && localSpeechVad.canUseVad()) {
+          const vadBuffer = Buffer.isBuffer(audioBlob)
+            ? audioBlob
+            : ArrayBuffer.isView(audioBlob)
+              ? Buffer.from(audioBlob.buffer, audioBlob.byteOffset, audioBlob.byteLength)
+              : audioBlob instanceof ArrayBuffer
+                ? Buffer.from(audioBlob)
+                : null;
+          if (vadBuffer) {
+            const vadResult = await localSpeechVad.hasSpeechInWav(vadBuffer);
+            if (
+              (vadResult.mode === "silero-vad" || vadResult.mode === "rms") &&
+              !vadResult.hasSpeech
+            ) {
+              debugLogger.debug("Skipping non-speech local dictation via Silero VAD", {
+                model: transcribeOptions.model,
+                rms: vadResult.rms?.toFixed(6),
+                peak: vadResult.peak?.toFixed(5),
+                maxVadProb: vadResult.maxProb?.toFixed(3),
+              });
+              return {
+                success: false,
+                code: "NO_SPEECH_DETECTED",
+                message: "No audio detected",
+              };
+            }
+          }
+        }
+
         const result = await this.parakeetManager.transcribeLocalParakeet(audioBlob, {
-          ...options,
+          ...transcribeOptions,
           signal: this._productRequestContext.getStore().signal,
         });
 
@@ -6447,7 +6496,7 @@ class IPCHandlers {
 
     // Under `npm run dev` the Vite server dies with Electron, so a relaunched dev
     // instance would have no renderer: just quit there.
-    ipcMain.handle("relaunch-app", async () => {
+    const relaunch = async () => {
       if (process.env.NODE_ENV === "development") return app.quit();
       // Once Squirrel.Mac holds a downloaded update it installs it on this quit regardless
       // of any flag, so the updater owns that restart instead of racing app.relaunch().
@@ -6477,9 +6526,13 @@ class IPCHandlers {
         app.relaunch({ args });
       }
       app.quit();
-    });
+    };
+    ipcMain.handle("relaunch-app", () =>
+      this.saveBeforeRelaunch ? this.saveBeforeRelaunch(relaunch) : relaunch()
+    );
 
     ipcMain.handle("cleanup-app", async (event) => {
+      this.isAppResetting = true;
       const fs = require("fs");
       const os = require("os");
       const errors = [];
@@ -9841,7 +9894,14 @@ class IPCHandlers {
     });
     let meetingStartedAt = null;
     let meetingSendCounts = { mic: 0, system: 0 };
-    const meetingEchoLeakDetector = new MeetingEchoLeakDetector();
+    const meetingEchoLeakDetector = new MeetingEchoLeakDetector({
+      oldestPendingAudioAt: () =>
+        Math.min(
+          meetingLocalBuffers.decodingSince ?? Infinity,
+          meetingLocalBuffers.system[0]?.startAt ?? Infinity,
+          meetingLocalBuffers.mic[0]?.startAt ?? Infinity
+        ),
+    });
     let meetingReconnectPromise = null;
     let meetingFatalErrorSent = false;
     let meetingReconnectCount = 0;
@@ -10287,6 +10347,7 @@ class IPCHandlers {
       if (!allEntries.length) return false;
 
       let chunk = null;
+      let consumedEntries = [];
       const idleLimitMs =
         typeof LOCAL_MEETING_CHUNK_INTERVAL_MS === "number"
           ? LOCAL_MEETING_CHUNK_INTERVAL_MS
@@ -10297,6 +10358,7 @@ class IPCHandlers {
         const taken = takeReadyLocalChunk(allEntries);
         if (!taken) return false;
         chunk = taken.chunk;
+        consumedEntries = taken.consumedEntries;
         meetingLocalBuffers[source] = taken.remainingEntries;
         if (meetingLocalBuffers.idleState?.[source]) {
           meetingLocalBuffers.idleState[source] = { tail: null, idleMs: 0 };
@@ -10308,6 +10370,8 @@ class IPCHandlers {
         if (typeof takeReadyLocalChunk === "function") {
           const flushed = takeReadyLocalChunk(allEntries, { force: true });
           chunk = flushed ? flushed.chunk : null;
+          consumedEntries = flushed?.consumedEntries ?? [];
+          meetingLocalBuffers[source] = flushed ? flushed.remainingEntries : [];
         } else if (typeof describeLocalChunk === "function") {
           chunk = describeLocalChunk(allEntries);
         } else {
@@ -10323,9 +10387,26 @@ class IPCHandlers {
             audibleRms: null,
           };
         }
-        meetingLocalBuffers[source] = [];
+        if (typeof takeReadyLocalChunk !== "function") meetingLocalBuffers[source] = [];
       }
       if (!chunk) return false;
+      let backlogMicEvidence = null;
+      if (
+        source === "mic" &&
+        consumedEntries?.length &&
+        bufferEntriesDurationMs(consumedEntries) > 2 * MAX_FRESH_CHUNK_MS
+      ) {
+        const { entries, kept } = silenceEchoWindows(
+          consumedEntries,
+          shouldSuppressMicTranscriptSegment
+        );
+        const overlapEntries =
+          chunk.overlapMs > 0 && kept.length > 0 && entries[0] === consumedEntries[0]
+            ? allEntries.filter((entry) => entry.isOverlapPrefix)
+            : [];
+        chunk = describeLocalChunk([...overlapEntries, ...entries]);
+        backlogMicEvidence = kept.find((verdict) => verdict.hasBleedEvidence) ?? kept[0];
+      }
       const lease = this._activeLocalMeetingLease;
 
       const pcm24k = chunk.pcm;
@@ -10343,7 +10424,10 @@ class IPCHandlers {
         peak,
         sampleCount,
         isSystemSpeaking: () =>
-          meetingEchoLeakDetector.isSystemSpeaking(chunk.startAt, chunk.endAt),
+          meetingEchoLeakDetector.isSystemSpeaking(
+            chunk.speechStartAt ?? chunk.startAt,
+            chunk.speechEndAt ?? chunk.endAt
+          ),
       });
       if (verdict.action === "skip") {
         if (meetingLocalBuffers?.lastText) {
@@ -10360,6 +10444,31 @@ class IPCHandlers {
           }
         );
         return true;
+      }
+
+      if (
+        typeof localSpeechVad !== "undefined" &&
+        typeof meetingLocalVadStreams !== "undefined" &&
+        localSpeechVad.canUseVad()
+      ) {
+        const vadStream = meetingLocalVadStreams[source];
+        const vadResult = await vadStream?.evaluateChunk(pcm16k, { earlyExit: true });
+        if (
+          (vadResult?.mode === "silero-vad" || vadResult?.mode === "rms") &&
+          !vadResult.hasSpeech
+        ) {
+          if (meetingLocalBuffers?.lastText) {
+            meetingLocalBuffers.lastText[source] = "";
+          }
+          debugLogger.debug("Skipping non-speech local meeting chunk via Silero VAD", {
+            source,
+            rms: rms.toFixed(4),
+            peak: peak.toFixed(4),
+            maxVadProb: vadResult.maxProb?.toFixed(3),
+            reason: vadResult.reason,
+          });
+          return true;
+        }
       }
 
       const wav = pcm16ToWav(pcm16k);
@@ -10433,7 +10542,8 @@ class IPCHandlers {
             const chunkDurationMs = (pcm24k.length / 2 / 24000) * 1000;
             const micRangeStart = hasSpeechStart ? chunk.startAt : segTimestamp - chunkDurationMs;
             const micRangeEnd = hasSpeechStart ? chunk.endAt : segTimestamp;
-            micSuppression = shouldSuppressMicTranscriptSegment(micRangeStart, micRangeEnd);
+            micSuppression =
+              backlogMicEvidence ?? shouldSuppressMicTranscriptSegment(micRangeStart, micRangeEnd);
             debugLogger.debug("Local meeting transcription candidate", {
               source,
               text: text.slice(0, 80),
@@ -10565,6 +10675,48 @@ class IPCHandlers {
 
     const transcribeAllLocalBuffers = ({ periodic = false } = {}) => {
       if (this._audioFeaturePolicy.activeFailure("meeting")) return Promise.resolve();
+      const LOCAL_MEETING_BACKLOG_WARNING_MS = 45_000;
+      const LOCAL_MEETING_CAUGHT_UP_MS = 10_000;
+      const localBacklogMs = () =>
+        Math.max(
+          bufferEntriesDurationMs(meetingLocalBuffers.system),
+          bufferEntriesDurationMs(meetingLocalBuffers.mic)
+        );
+
+      // Audio that queued up while the model was loading isn't a slow model, so the
+      // warning waits for the first decode and counts from the backlog that left.
+      const reportLocalBacklog = () => {
+        if (meetingLocalBuffers.startupBacklogMs == null) {
+          return;
+        }
+        const backlogMs = localBacklogMs();
+        const warnAtMs = Math.max(
+          LOCAL_MEETING_BACKLOG_WARNING_MS,
+          meetingLocalBuffers.startupBacklogMs + LOCAL_MEETING_CAUGHT_UP_MS
+        );
+        const wasLagging = Boolean(meetingLocalBuffers.lagging);
+        const lagging = backlogMs >= (wasLagging ? LOCAL_MEETING_CAUGHT_UP_MS : warnAtMs);
+        if (lagging === wasLagging) return;
+        meetingLocalBuffers.lagging = lagging;
+        const backlogSeconds = Math.round(backlogMs / 1000);
+        if (lagging) {
+          debugLogger.warn("Local meeting transcription is falling behind", {
+            provider: meetingLocalProvider,
+            model: meetingLocalModel,
+            backlogSeconds,
+          });
+        }
+        if (meetingLocalWin && !meetingLocalWin.isDestroyed()) {
+          meetingLocalWin.webContents.send(
+            lagging
+              ? "meeting-local-transcription-lagging"
+              : "meeting-local-transcription-caught-up",
+            { backlogSeconds }
+          );
+        }
+      };
+
+      if (periodic) reportLocalBacklog();
       if (meetingLocalTranscribePromise) return meetingLocalTranscribePromise;
       if (periodic && typeof takeReadyLocalChunk === "function") {
         const pollMs =
@@ -10608,13 +10760,39 @@ class IPCHandlers {
       }
       meetingLocalTranscribePromise = (async () => {
         try {
+          const failures = { mic: 0, system: 0 };
+          const drain = async (source) => {
+            if (failures[source] >= 2 || this._activeLocalMeetingLease?.signal?.aborted)
+              return false;
+            const entries = meetingLocalBuffers[source];
+            meetingLocalBuffers.decodingSince = entries[0]?.startAt;
+            const result = await transcribeLocalMeetingChunk(source, { periodic });
+            meetingLocalBuffers.decodingSince = null;
+            // A failed decode consumed a chunk. At stop there is no later poll
+            // to give the remaining audio a chance, so continue once on error.
+            if (
+              !periodic &&
+              result === false &&
+              entries !== meetingLocalBuffers[source] &&
+              meetingLocalBuffers[source].length
+            ) {
+              failures[source]++;
+              return true;
+            }
+            failures[source] = 0;
+            return result;
+          };
           do {
-            const didSystem = await transcribeLocalMeetingChunk("system", { periodic });
+            const didSystem = await drain("system");
             let didMic = false;
             if (!this._audioFeaturePolicy.activeFailure("meeting")) {
-              didMic = await transcribeLocalMeetingChunk("mic", { periodic });
+              didMic = await drain("mic");
             }
-            if (!periodic || (!didSystem && !didMic)) break;
+            if (!didSystem && !didMic) break;
+            if (periodic) {
+              meetingLocalBuffers.startupBacklogMs ??= localBacklogMs();
+              reportLocalBacklog();
+            }
           } while (!this._audioFeaturePolicy.activeFailure("meeting"));
         } finally {
           meetingLocalTranscribePromise = null;
@@ -10666,6 +10844,10 @@ class IPCHandlers {
       this._activeMeetingNoteId = null;
       meetingLocalMode = false;
       meetingLocalBuffers = { mic: [], system: [] };
+      if (typeof meetingLocalVadStreams !== "undefined") {
+        meetingLocalVadStreams.mic.reset();
+        meetingLocalVadStreams.system.reset();
+      }
       if (meetingDiarizationStream) {
         meetingDiarizationStream.end();
         meetingDiarizationStream = null;
@@ -10695,6 +10877,10 @@ class IPCHandlers {
 
     let dictationPreviewMode = false;
     let dictationPreviewBuffer = [];
+    let dictationPreviewRolling = null;
+    let dictationPreviewChunkHasSpeech = false;
+    let dictationPreviewChunkSpeechFrames = 0;
+    let dictationPreviewVadPending = null;
     let dictationPreviewTimer = null;
     let dictationPreviewTranscribing = false;
     let dictationPreviewProvider = null;
@@ -10702,7 +10888,7 @@ class IPCHandlers {
     let dictationPreviewLanguage = null;
     let dictationPreviewSessionActive = false;
     let dictationPreviewChunkCount = 0;
-    // Online-runtime models stream here instead of the 1.5s chunked path.
+    // Online-runtime models stream here instead of the local preview path.
     let dictationPreviewStream = null;
     let dictationPreviewPolicyError = null;
     // false = headless streaming session (commit-only, no preview window).
@@ -10726,6 +10912,14 @@ class IPCHandlers {
     const resetDictationPreviewState = ({ preserveSession = false } = {}) => {
       dictationPreviewPolicyError = null;
       dictationPreviewGen++;
+      dictationPreviewVadStream.reset();
+      dictationPreviewVadPending = null;
+      dictationPreviewChunkHasSpeech = false;
+      dictationPreviewChunkSpeechFrames = 0;
+      if (dictationPreviewRolling) {
+        dictationPreviewRolling.reset();
+        dictationPreviewRolling = null;
+      }
       if (dictationPreviewTimer) {
         clearInterval(dictationPreviewTimer);
         dictationPreviewTimer = null;
@@ -10759,40 +10953,183 @@ class IPCHandlers {
       return { success: false, error: error.message, code: error.code, streamed: false, text: "" };
     };
 
+    // Fast transducer models (Ribbon 1, Parakeet, Orukeet) decode rolling
+    // utterances up to 14 s well under real time; heavier autoregressive models
+    // (Whisper, Cohere, Qwen3-ASR) stay on VAD-gated 1.5 s chunks so stop never
+    // stalls behind a multi-second CPU preview decode.
+    const usesRollingTransducerPreview = () =>
+      dictationPreviewProvider === "nvidia" &&
+      dictationPreviewModel !== "oruk-fourier-2b" &&
+      getModelType(dictationPreviewModel) === "transducer";
+
+    const dispatchPreviewVad = (pcm, onSpeechInfo) => {
+      const gen = dictationPreviewGen;
+      const evalResult = dictationPreviewVadStream.evaluateChunk(pcm);
+      const deliver = (speechInfo) => {
+        if (gen === dictationPreviewGen) onSpeechInfo(speechInfo);
+      };
+      // Chain onto any in-flight async VAD task so a synchronous RMS-silence
+      // packet can never jump ahead of an earlier ONNX packet in FIFO order.
+      if (typeof evalResult?.then === "function" || dictationPreviewVadPending) {
+        const previous = dictationPreviewVadPending?.catch(() => {});
+        const pending = Promise.all([previous, evalResult]).then(([, speechInfo]) =>
+          deliver(speechInfo)
+        );
+        dictationPreviewVadPending = pending;
+        void pending.finally(() => {
+          if (dictationPreviewVadPending === pending) dictationPreviewVadPending = null;
+        });
+      } else {
+        deliver(evalResult);
+      }
+    };
+
+    const ingestDictationPreviewAudio = (pcm) => {
+      const rolling = dictationPreviewRolling;
+      if (rolling) {
+        dispatchPreviewVad(pcm, (speechInfo) => {
+          if (dictationPreviewRolling === rolling) rolling.pushPcm(pcm, speechInfo);
+        });
+        return;
+      }
+
+      dictationPreviewBuffer.push(pcm);
+      if (dictationPreviewChunkHasSpeech) return;
+
+      dispatchPreviewVad(pcm, (speechInfo) => {
+        if (dictationPreviewRolling) return;
+        if (speechInfo.mode === "silero-vad") {
+          if (speechInfo.speechFrames > 0) {
+            dictationPreviewChunkSpeechFrames += speechInfo.speechFrames;
+            if (dictationPreviewChunkSpeechFrames >= DEFAULT_VAD_MIN_SPEECH_FRAMES) {
+              dictationPreviewChunkHasSpeech = true;
+            }
+          } else if (speechInfo.totalFrames > 0) {
+            dictationPreviewChunkSpeechFrames = 0;
+          }
+        } else if (speechInfo.hasSpeech) {
+          dictationPreviewChunkHasSpeech = true;
+        }
+      });
+    };
+
+    const handlePreviewFailure = (failure, provider, { thrown = false } = {}) => {
+      if (isLocalModelPolicyRefusal(failure)) {
+        const policyError =
+          failure instanceof Error
+            ? failure
+            : Object.assign(new Error(failure.error), { code: failure.code });
+        stopDictationPreviewForPolicy(policyError);
+        return;
+      }
+      if (thrown) {
+        debugLogger.error("Dictation preview transcription chunk failed", {
+          error: failure.message,
+          provider,
+        });
+      } else {
+        debugLogger.warn("Dictation preview chunk returned failure", {
+          error: failure.error || failure.message,
+          provider,
+        });
+      }
+    };
+
     const startDictationPreviewTimer = () => {
+      const queued = !dictationPreviewTimer ? dictationPreviewBuffer : [];
+      if (queued.length) dictationPreviewBuffer = [];
+      if (usesRollingTransducerPreview() && !dictationPreviewRolling) {
+        dictationPreviewRolling = createRollingPreviewBuffer();
+      }
       if (!dictationPreviewTimer) {
-        dictationPreviewTimer = setInterval(() => transcribeDictationPreviewChunk(), 1500);
+        const intervalMs = dictationPreviewRolling ? 800 : 1500;
+        dictationPreviewTimer = setInterval(() => transcribeDictationPreviewChunk(), intervalMs);
+      }
+      for (const chunk of queued) {
+        ingestDictationPreviewAudio(chunk);
       }
     };
 
     const transcribeDictationPreviewChunk = async () => {
-      // The chunked path only feeds the preview window.
+      // The local chunked/rolling path only feeds the preview window.
       if (!dictationPreviewDisplay) return;
       if (dictationPreviewTranscribing) return;
-      if (!dictationPreviewBuffer.length) return;
 
       const gen = dictationPreviewGen;
       const provider = dictationPreviewProvider;
       const model = dictationPreviewModel;
       const language = dictationPreviewLanguage;
+      const rolling = dictationPreviewRolling;
+
+      if (rolling) {
+        dictationPreviewTranscribing = true;
+        try {
+          while (dictationPreviewVadPending) {
+            await dictationPreviewVadPending;
+            if (gen !== dictationPreviewGen || dictationPreviewRolling !== rolling) return;
+          }
+          // If a natural pause settled after the last active decode with no new
+          // speech, commit in place without paying for a redundant ASR call.
+          if (rolling.commitSettledIfReady()) return;
+
+          const snapshot = rolling.takeDecodeSnapshot();
+          if (!snapshot) return;
+
+          const wav = pcm16ToWav(snapshot.pcm);
+          const result = await this.parakeetManager.transcribeLocalParakeet(wav, {
+            model,
+            language,
+          });
+          if (gen !== dictationPreviewGen || dictationPreviewRolling !== rolling) return;
+          if (
+            result?.success ||
+            result?.code === "NO_SPEECH_DETECTED" ||
+            result?.message === "No audio detected"
+          ) {
+            const update = rolling.applyDecodeResult(snapshot, result?.success ? result.text : "");
+            if (update.fullText && update.changed) {
+              this.windowManager.showTranscriptionPreview(update.fullText);
+            }
+          } else if (result && !result.success) {
+            handlePreviewFailure(result, provider);
+          }
+        } catch (error) {
+          if (gen !== dictationPreviewGen) return;
+          handlePreviewFailure(error, provider, { thrown: true });
+        } finally {
+          if (gen === dictationPreviewGen) dictationPreviewTranscribing = false;
+        }
+        return;
+      }
+
+      if (!dictationPreviewBuffer.length) return;
+
       dictationPreviewTranscribing = true;
       try {
+        while (!dictationPreviewChunkHasSpeech && dictationPreviewVadPending) {
+          await dictationPreviewVadPending;
+          if (gen !== dictationPreviewGen) return;
+        }
+
         const pcm = Buffer.concat(dictationPreviewBuffer);
         dictationPreviewBuffer = [];
-
-        const samples = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.length / 2);
-        let sumSq = 0;
-        for (let i = 0; i < samples.length; i++) {
-          const n = samples[i] / 0x7fff;
-          sumSq += n * n;
+        const chunkHasSpeech = dictationPreviewChunkHasSpeech;
+        dictationPreviewChunkHasSpeech = false;
+        dictationPreviewChunkSpeechFrames = 0;
+        if (chunkHasSpeech) {
+          // Tail frames of this chunk skipped VAD via early exit; reset before next chunk.
+          dictationPreviewVadStream.reset();
         }
-        const rms = Math.sqrt(sumSq / samples.length);
+
+        const { rms, peak, sampleCount } = computeChunkStats(pcm);
         debugLogger.debug("Dictation preview chunk", {
           pcmBytes: pcm.length,
           rms: rms.toFixed(6),
-          samples: samples.length,
+          peak: peak.toFixed(6),
+          samples: sampleCount,
+          hasSpeech: chunkHasSpeech,
         });
-        if (rms < 0.002) return;
+        if (!chunkHasSpeech) return;
 
         const wav = pcm16ToWav(pcm);
 
@@ -10817,27 +11154,11 @@ class IPCHandlers {
         if (result?.success && result.text?.trim()) {
           this.windowManager.appendTranscriptionPreview(result.text.trim());
         } else if (result && !result.success) {
-          if (isLocalModelPolicyRefusal(result)) {
-            stopDictationPreviewForPolicy(
-              Object.assign(new Error(result.error), { code: result.code })
-            );
-            return;
-          }
-          debugLogger.warn("Dictation preview chunk returned failure", {
-            error: result.error || result.message,
-            provider,
-          });
+          handlePreviewFailure(result, provider);
         }
       } catch (error) {
         if (gen !== dictationPreviewGen) return;
-        if (isLocalModelPolicyRefusal(error)) {
-          stopDictationPreviewForPolicy(error);
-          return;
-        }
-        debugLogger.error("Dictation preview transcription chunk failed", {
-          error: error.message,
-          provider,
-        });
+        handlePreviewFailure(error, provider, { thrown: true });
       } finally {
         if (gen === dictationPreviewGen) dictationPreviewTranscribing = false;
       }
@@ -11339,6 +11660,10 @@ class IPCHandlers {
           meetingLocalLanguage = options.language || null;
           meetingLocalWin = BrowserWindow.fromWebContents(event.sender);
           meetingLocalBuffers = { mic: [], system: [] };
+          if (typeof meetingLocalVadStreams !== "undefined") {
+            meetingLocalVadStreams.mic.reset();
+            meetingLocalVadStreams.system.reset();
+          }
           meetingLocalTranscript = "";
 
           await startLiveSpeakerIdentification(meetingLocalWin, systemAudioMode);
@@ -12125,7 +12450,12 @@ class IPCHandlers {
         }
         return;
       }
-      dictationPreviewBuffer.push(pcm);
+      if (dictationPreviewTimer || dictationPreviewRolling) {
+        ingestDictationPreviewAudio(pcm);
+      } else {
+        // Online stream startup may still be resolving; queue until stream or timer takes over.
+        dictationPreviewBuffer.push(pcm);
+      }
     });
 
     ipcMain.handle("dismiss-dictation-preview", () =>
@@ -13239,6 +13569,29 @@ class IPCHandlers {
       }
     });
 
+    require("./importers/localImport.cjs").registerLocalImport({
+      ipcMain,
+      BrowserWindow,
+      dialog: require("electron").dialog,
+      db: this.databaseManager,
+      onCommitted: ({ notes, dictionary, snippets }) => {
+        try {
+          if (dictionary || snippets) this._broadcastAccountScopedSettings();
+          if (dictionary) this.parakeetManager.refreshHotwordsSoon();
+          if (notes) {
+            this.notifyVectorChanges();
+            if (this.noteFiles.enabled) {
+              void this.noteFiles.rebuild().catch(() => {
+                debugLogger.warn("Note mirror refresh failed after local import");
+              });
+            }
+          }
+        } catch {
+          debugLogger.warn("Refresh failed after local import");
+        }
+      },
+    });
+
     ipcMain.handle("granola-import-pick-and-preview", async (event) => {
       try {
         const { dialog } = require("electron");
@@ -14233,7 +14586,7 @@ class IPCHandlers {
     const snapshots = this._captureMirrorDeletionNotes({ id });
     const result = this.databaseManager.deleteNote(id);
     if (result?.success) {
-      setImmediate(() => broadcastToWindows("note-deleted", { id }));
+      setImmediate(() => broadcastToWindows("note-deleted", { id, deletedHere: true }));
       this.notifyVectorChanges();
       this._asyncMirrorDelete(id, snapshots);
     }

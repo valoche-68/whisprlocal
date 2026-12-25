@@ -28,6 +28,7 @@ test("the cleanup prompt ends with the app's medium, the tone and its priority",
   assert.ok(email.startsWith(base), "the tone comes after the dictionary suffix");
   const suffix = email.slice(base.length);
   assert.match(suffix, /^\n\nThe text is an email\. /);
+  assert.match(suffix, /tu\/vous, tú\/usted as spoken/);
   assert.match(suffix, /Apply this tone: upbeat and enthusiastic\./);
   assert.match(suffix, /overrides any instruction to keep the speaker's tone, voice, style/);
 

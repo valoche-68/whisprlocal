@@ -308,6 +308,10 @@ function shouldRetryAfterServerReplaced({
   return !!isConnectionError && !isRemote && !stopRequested && !!ready && !!sameModel;
 }
 
+function startupStoppedError() {
+  return Object.assign(new Error("whisper-server startup interrupted by stop"), { isStopped: true });
+}
+
 class WhisperServerManager extends EventEmitter {
   constructor({ sidecarName = "whisper" } = {}) {
     super();
@@ -327,6 +331,9 @@ class WhisperServerManager extends EventEmitter {
     this.useVulkan = false;
     this.activeGpuBackend = null;
     this.startGeneration = 0;
+    this.stopGeneration = 0;
+    this.stopPromise = null;
+    this._startingModelPath = null;
     this._stopRequested = false;
     this.vadSignature = "vad:off";
     this.threadSignature = "threads:default";
@@ -514,7 +521,7 @@ class WhisperServerManager extends EventEmitter {
   }
 
   async connectRemote(url) {
-    if (this.idleStopPromise) await this.idleStopPromise;
+    const stopGen = this.stopGeneration;
     const parsed = new URL(url);
     const hostname = parsed.hostname;
     const port = parseInt(parsed.port, 10) || (parsed.protocol === "https:" ? 443 : 80);
@@ -541,9 +548,8 @@ class WhisperServerManager extends EventEmitter {
       throw new Error(`Remote whisper-server unreachable at ${hostname}:${port}`);
     }
 
-    if (this.process) {
-      await this.stop();
-    }
+    if (this.stopGeneration !== stopGen) throw startupStoppedError();
+    if (this.stopPromise || this.process) await this._stopForRestart(stopGen);
 
     this.hostname = hostname;
     this.port = port;
@@ -564,67 +570,99 @@ class WhisperServerManager extends EventEmitter {
   }
 
   async start(modelPath, options = {}) {
+    const stopGen = this.stopGeneration;
     return runLocalModelOperation(
       this,
       "transcription",
       this.localModelIdForPath?.(modelPath),
-      () => this._policyAllowedStart(modelPath, options),
+      () => this._policyAllowedStart(modelPath, options, stopGen),
       { memoryOnly: options.policyMemoryOnly === true, onAbort: () => this.stop() }
     );
   }
 
-  async _policyAllowedStart(modelPath, options = {}) {
-    if (this.idleStopPromise) await this.idleStopPromise;
-    // A pending prewarm can be loading a different model or VAD configuration.
-    // Once it settles, check what actually loaded before using that server.
-    while (this.startupPromise) await this.startupPromise;
-    this.clearIdleTimer();
-
-    // Remember the options so a wake re-warm can reload with the same VAD/thread
-    // signature and survive start()'s no-op guard on the next dictation. See #766.
-    this.lastStartOptions = { ...options };
-    delete this.lastStartOptions.policyMemoryOnly;
-    // Belongs to this one fallback: a later start judges its GPU afresh
-    delete this.lastStartOptions.cascadeProven;
-
+  async _policyAllowedStart(modelPath, options = {}, stopGen = this.stopGeneration) {
     const threadResolution = resolveWhisperThreads(options);
     const nextThreadSignature = getThreadSignature(threadResolution);
     const nextVadSignature = getVadSignature(options);
     const nextGpuSignature = getGpuSignature(options);
-    // gpuFallbackActive pins a fallback session to its working CPU server: a
-    // later request that still resolves to a GPU backend must not tear the
-    // session down for a GPU cold start mid-dictation. stop() clears the pin,
-    // so pack downloads, explicit retries, and app restarts get a fresh GPU
-    // attempt.
-    if (
-      this.ready &&
-      this.modelPath === modelPath &&
-      !this.isRemote &&
-      this.vadSignature === nextVadSignature &&
-      this.threadSignature === nextThreadSignature &&
-      (this.gpuSignature === nextGpuSignature || this.gpuFallbackActive)
-    ) {
-      this.resetIdleTimer();
-      return;
+
+    for (;;) {
+      if (this.stopGeneration !== stopGen) throw startupStoppedError();
+      if (this.stopPromise) {
+        await this.stopPromise;
+        continue;
+      }
+      if (this.startupPromise) {
+        const sameModel = this._startingModelPath === modelPath;
+        try {
+          await this.startupPromise;
+        } catch (error) {
+          // A failed prewarm of another model must not poison this request.
+          if (sameModel && !error.isStopped) throw error;
+        }
+        // Give the caller that loaded the server a chance to start inference
+        // before rechecking the requested model, VAD and thread configuration.
+        await new Promise((resolve) => setImmediate(resolve));
+        continue;
+      }
+      // A working CPU fallback stays pinned until an explicit stop or reload.
+      if (
+        this.ready &&
+        this.modelPath === modelPath &&
+        !this.isRemote &&
+        this.vadSignature === nextVadSignature &&
+        this.threadSignature === nextThreadSignature &&
+        (this.gpuSignature === nextGpuSignature || this.gpuFallbackActive)
+      ) {
+        this.resetIdleTimer();
+        return;
+      }
+      // Reconfiguring VAD also restarts the server. Only a GPU crash recovery
+      // can replace it from inside the very request that needs the restart.
+      if (this.activeTranscriptions && options.pinGpuFallback === undefined) {
+        await new Promise((resolve) => this.once("transcriptions-settled", resolve));
+        continue;
+      }
+      break;
     }
 
+    this.clearIdleTimer();
+    // A wake re-warm reuses the loaded settings, never request-specific flags.
+    this.lastStartOptions = { ...options };
+    delete this.lastStartOptions.policyMemoryOnly;
+    delete this.lastStartOptions.cascadeProven;
+    delete this.lastStartOptions.pinGpuFallback;
+    this._startingModelPath = modelPath;
     this.startupPromise = (async () => {
-      if (this.process || this.isRemote) await this.stop();
+      if (this.process || this.isRemote) await this._stopForRestart(stopGen);
+      if (this.stopGeneration !== stopGen) throw startupStoppedError();
+      this._stopRequested = false;
       this.isRemote = false;
       this.hostname = "127.0.0.1";
       this.vadSignature = nextVadSignature;
       this.threadSignature = nextThreadSignature;
-      await this._doStart(modelPath, { ...options, threadResolution });
+      await this._doStart(modelPath, { ...options, threadResolution, stopGen });
+      if (this.stopGeneration !== stopGen) throw startupStoppedError();
+      // Publish the fallback pin before queued GPU callers check the signature.
+      if (options.pinGpuFallback && !this.useVulkan) this.gpuFallbackActive = true;
     })();
     try {
       await this.startupPromise;
     } finally {
       this.startupPromise = null;
+      this._startingModelPath = null;
       this.resetIdleTimer();
     }
   }
 
+  async _stopForRestart(stopGen) {
+    await this.stop({ internal: true });
+    if (this.stopGeneration !== stopGen) throw startupStoppedError();
+  }
+
   async _doStart(modelPath, options = {}) {
+    const stopGen = options.stopGen ?? this.stopGeneration;
+    if (stopGen !== this.stopGeneration) throw startupStoppedError();
     this.startGeneration += 1;
     this._stopRequested = false;
     const usingCuda = options.useCuda || false;
@@ -637,9 +675,7 @@ class WhisperServerManager extends EventEmitter {
     if (!fs.existsSync(modelPath)) throw new Error(`Model file not found: ${modelPath}`);
 
     const port = await this.findAvailablePort();
-    if (this._stopRequested) {
-      throw Object.assign(new Error("whisper-server startup interrupted by stop"), { isStopped: true });
-    }
+    if (this._stopRequested || stopGen !== this.stopGeneration) throw startupStoppedError();
     this.port = port;
     this.modelPath = modelPath;
     this.useCuda = usingCuda;
@@ -764,6 +800,7 @@ class WhisperServerManager extends EventEmitter {
           this.ready = false;
           this.process = null;
           this.activeGpuBackend = null;
+          this.clearIdleTimer();
           this.stopHealthCheck();
           sidecarPidFile.clear(this.sidecarName);
         }
@@ -774,6 +811,7 @@ class WhisperServerManager extends EventEmitter {
     let pinAction = { action: "none" };
     try {
       await this.waitForReady(getProcessInfo, startupTimeoutMs);
+      if (stopGen !== this.stopGeneration) throw startupStoppedError();
       if (usingVulkan && !options.vulkanPinChecked) {
         pinAction = resolveVulkanPinAction({
           devices: parseVulkanDevices(stderrBuffer),
@@ -792,9 +830,9 @@ class WhisperServerManager extends EventEmitter {
       this.activeGpuBackend = activeBackend;
     } catch (err) {
       // An intentional stop() during startup is not a GPU/thread failure
-      if (err.isStopped) {
-        if (this.process) await this.stop();
-        throw err;
+      if (err.isStopped || stopGen !== this.stopGeneration) {
+        if (this.process) await this.stop({ internal: true });
+        throw err.isStopped ? err : startupStoppedError();
       }
       if (usingCuda || usingVulkan) {
         // A GPU server can exit early, die during model load, hang, or come up
@@ -819,9 +857,8 @@ class WhisperServerManager extends EventEmitter {
         if (fallbackToVulkan) {
           this.emit("cuda-fallback", { reason, fallbackBackend: "vulkan", proven });
         }
-        await this.stop();
-        this.gpuFallbackActive = !fallbackToVulkan;
-        const fallbackOptions = { ...options, useCuda: false, useVulkan: fallbackToVulkan };
+        await this._stopForRestart(stopGen);
+        const fallbackOptions = { ...options, stopGen, useCuda: false, useVulkan: fallbackToVulkan };
         delete fallbackOptions.fallbackToVulkan;
         // Vulkan is only tried when CUDA fails, so on a machine where CUDA
         // works it never starts on its own. When the CUDA that failed had
@@ -830,7 +867,8 @@ class WhisperServerManager extends EventEmitter {
         try {
           return await this._doStart(modelPath, fallbackOptions);
         } finally {
-          if (!fallbackToVulkan) {
+          if (!fallbackToVulkan && this.stopGeneration === stopGen) {
+            this.gpuFallbackActive = this.ready;
             this.emit(backend === "cuda" ? "cuda-fallback" : "gpu-fallback", {
               reason,
               fallbackBackend: this.activeGpuBackend ?? "cpu",
@@ -850,10 +888,11 @@ class WhisperServerManager extends EventEmitter {
           availableParallelism: threadResolution.availableParallelism,
           stderr: stderrBuffer.slice(0, 200),
         });
-        await this.stop();
+        await this._stopForRestart(stopGen);
         this.threadSignature = getThreadSignature(threadResolution);
         return this._doStart(modelPath, {
           ...options,
+          stopGen,
           threadResolution: defaultThreadResolution,
         });
       }
@@ -870,11 +909,12 @@ class WhisperServerManager extends EventEmitter {
         index: pinAction.index,
       });
       this.emit("vulkan-device-pinned", { index: pinAction.index });
-      await this.stop();
+      await this._stopForRestart(stopGen);
       return this._doStart(modelPath, {
         ...options,
         vulkanDeviceIndex: pinAction.index,
         vulkanPinChecked: true,
+        stopGen,
       });
     }
     if (pinAction.action === "clear") {
@@ -882,11 +922,12 @@ class WhisperServerManager extends EventEmitter {
         appliedPin: vulkanDeviceIndex,
       });
       this.emit("vulkan-device-pin-cleared");
-      await this.stop();
+      await this._stopForRestart(stopGen);
       return this._doStart(modelPath, {
         ...options,
         vulkanDeviceIndex: -1,
         vulkanPinChecked: true,
+        stopGen,
       });
     }
 
@@ -919,11 +960,7 @@ class WhisperServerManager extends EventEmitter {
     const STARTUP_POLL_INTERVAL_MS = 100;
 
     while (performance.now() - startTime < timeoutMs) {
-      if (this._stopRequested) {
-        throw Object.assign(new Error("whisper-server startup interrupted by stop"), {
-          isStopped: true,
-        });
-      }
+      if (this._stopRequested) throw startupStoppedError();
       if (!this.process || this.process.killed) {
         const info = getProcessInfo ? getProcessInfo() : {};
         const stderr = info.stderr ? info.stderr.trim().slice(0, 200) : "";
@@ -935,6 +972,7 @@ class WhisperServerManager extends EventEmitter {
 
       pollCount++;
       if (await this.checkHealth()) {
+        if (this._stopRequested) throw startupStoppedError();
         this.ready = true;
         debugLogger.debug("whisper-server ready", {
           startupTimeMs: Math.round(performance.now() - startTime),
@@ -981,7 +1019,8 @@ class WhisperServerManager extends EventEmitter {
         this.stopHealthCheck();
         return;
       }
-      if (!(await this.checkHealth())) {
+      const child = this.process;
+      if (!(await this.checkHealth()) && child === this.process) {
         debugLogger.warn("whisper-server health check failed");
         this.ready = false;
       }
@@ -1017,7 +1056,7 @@ class WhisperServerManager extends EventEmitter {
       !this.ready ||
       this.startupPromise ||
       this.activeTranscriptions ||
-      this.idleStopPromise
+      this.stopPromise
     ) {
       return;
     }
@@ -1062,6 +1101,7 @@ class WhisperServerManager extends EventEmitter {
     } finally {
       this.activeTranscriptions -= 1;
       this.resetIdleTimer();
+      if (!this.activeTranscriptions) this.emit("transcriptions-settled");
     }
   }
 
@@ -1177,6 +1217,7 @@ class WhisperServerManager extends EventEmitter {
     // Where this request's output starts in the server's stderr: a crash is
     // explained by what the failing request printed, not by earlier requests
     const stderrMark = {
+      stopGeneration: this.stopGeneration,
       processInfo: this._lastProcessInfo,
       offset: this._lastProcessInfo?.().stderr.length ?? 0,
     };
@@ -1282,7 +1323,10 @@ class WhisperServerManager extends EventEmitter {
   }
 
   async _retryAfterRequestFailure(err, body, boundary, generation, modelPath, stderrMark, signal) {
-    if (!err?.isConnectionError || this.isRemote || this._stopRequested) throw err;
+    // A replacement may have cleared _stopRequested since this request began.
+    // Never replay it across an explicit stop, even if the same model is back.
+    const stopped = () => this._stopRequested || this.stopGeneration !== stderrMark.stopGeneration;
+    if (!err?.isConnectionError || this.isRemote || stopped()) throw err;
 
     if (this.startGeneration === generation) {
       if (!this.useCuda && !this.useVulkan) throw err;
@@ -1296,7 +1340,7 @@ class WhisperServerManager extends EventEmitter {
           isConnectionError: true,
           useGpu: this.useCuda || this.useVulkan,
           isRemote: this.isRemote,
-          stopRequested: this._stopRequested,
+          stopRequested: stopped(),
           generationChanged: false,
           processExited,
         })
@@ -1314,7 +1358,7 @@ class WhisperServerManager extends EventEmitter {
       !shouldRetryAfterServerReplaced({
         isConnectionError: true,
         isRemote: this.isRemote,
-        stopRequested: this._stopRequested,
+        stopRequested: stopped(),
         ready: this.ready,
         sameModel: this.modelPath === modelPath,
       })
@@ -1328,13 +1372,13 @@ class WhisperServerManager extends EventEmitter {
       // GPU flags still set): give it the same one-shot crash check before giving up.
       if (
         !retryErr?.isConnectionError ||
-        this._stopRequested ||
+        stopped() ||
         (!this.useCuda && !this.useVulkan)
       ) {
         throw retryErr;
       }
       const exited = await this._waitForProcessExit(PROCESS_EXIT_WAIT_MS);
-      if (!exited || this._stopRequested) throw retryErr;
+      if (!exited || stopped()) throw retryErr;
       return await this._fallbackAndRetry(body, boundary, modelPath, stderrMark, signal);
     }
   }
@@ -1342,6 +1386,7 @@ class WhisperServerManager extends EventEmitter {
   async _fallbackAndRetry(body, boundary, modelPath, stderrMark, signal) {
     signal?.throwIfAborted();
     assertLocalModelOperation(this);
+    const stopGen = this.stopGeneration;
     const backend = this.useCuda ? "cuda" : "vulkan";
     const proven = this.transcribedGpuKeys.has(this.gpuProofKey);
     const fallbackToVulkan = backend === "cuda" && this.lastStartOptions.fallbackToVulkan === true;
@@ -1371,11 +1416,13 @@ class WhisperServerManager extends EventEmitter {
       ...this.lastStartOptions,
       useCuda: false,
       useVulkan: fallbackToVulkan,
+      pinGpuFallback: !fallbackToVulkan,
     };
     delete fallbackOptions.fallbackToVulkan;
     if (fallbackToVulkan) fallbackOptions.cascadeProven = proven;
+    if (this.stopGeneration !== stopGen) throw startupStoppedError();
     await this.start(modelPath, fallbackOptions);
-    this.gpuFallbackActive = !this.useVulkan;
+    if (this.stopGeneration !== stopGen) throw startupStoppedError();
     // Emit only once the server is up: it tells whether CPU is in use, or a
     // bundled GPU build of whisper-server (#2168)
     if (!fallbackToVulkan) {
@@ -1418,7 +1465,20 @@ class WhisperServerManager extends EventEmitter {
     }
   }
 
-  async stop() {
+  async stop({ internal = false } = {}) {
+    // Even a second stop sharing the teardown cancels any intervening start.
+    if (!internal) this.stopGeneration += 1;
+    if (this.stopPromise) return this.stopPromise;
+    this.stopPromise = this._stop();
+    try {
+      await this.stopPromise;
+    } finally {
+      this.stopPromise = null;
+    }
+  }
+
+  async _stop() {
+    this.ready = false;
     this.clearIdleTimer();
     this._stopRequested = true;
     this.gpuFallbackActive = false;
@@ -1427,7 +1487,6 @@ class WhisperServerManager extends EventEmitter {
 
     if (this.isRemote) {
       debugLogger.debug("Disconnecting from remote whisper-server");
-      this.ready = false;
       this.isRemote = false;
       this.hostname = "127.0.0.1";
       this.port = null;
@@ -1435,10 +1494,7 @@ class WhisperServerManager extends EventEmitter {
       return;
     }
 
-    if (!this.process) {
-      this.ready = false;
-      return;
-    }
+    if (!this.process) return;
 
     debugLogger.debug("Stopping whisper-server");
     const proc = this.process;
@@ -1466,9 +1522,8 @@ class WhisperServerManager extends EventEmitter {
       }
     }
 
-    if (this.process === proc) {
+    if (this.process === proc || this.process === null) {
       this.process = null;
-      this.ready = false;
       this.port = null;
       this.modelPath = null;
       this.activeGpuBackend = null;

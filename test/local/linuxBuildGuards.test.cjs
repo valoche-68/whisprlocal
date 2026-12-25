@@ -6,7 +6,7 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
 const ROOT = path.resolve(__dirname, "..", "..");
-const { verifyLinuxNativeHelpers } = require("../../scripts/afterPack");
+const { verifyLinuxNativeHelpers, verifyLinuxOnnxRuntime } = require("../../scripts/afterPack");
 const fastPasteBuild = require("../../scripts/build-linux-fast-paste");
 const systemAudioBuild = require("../../scripts/build-linux-system-audio");
 const textMonitorBuild = require("../../scripts/build-linux-text-monitor");
@@ -148,4 +148,18 @@ test("native Linux build scripts fail non-zero in CI and degrade gracefully loca
       `${scriptName} must exit 0 locally on build failure (stderr: ${localRes.stderr})`
     );
   }
+});
+
+test("Linux packaging requires both non-empty ONNX runtime files for the target architecture", (t) => {
+  const modules = makeTempDir(t, "afterpack-onnx-");
+  const dir = path.join(modules, "onnxruntime-node/bin/napi-v6/linux/x64");
+  const check = () => verifyLinuxOnnxRuntime(modules, "x64");
+  assert.throws(check, /onnxruntime_binding/);
+  writeExecutable(path.join(dir, "onnxruntime_binding.node"), "elf");
+  assert.throws(check, /libonnxruntime/);
+  writeExecutable(path.join(dir, "libonnxruntime.so.1"), "");
+  assert.throws(check, /libonnxruntime/);
+  writeExecutable(path.join(dir, "libonnxruntime.so.1"), "elf");
+  assert.doesNotThrow(check);
+  assert.throws(() => verifyLinuxOnnxRuntime(modules, "arm64"), /arm64/);
 });

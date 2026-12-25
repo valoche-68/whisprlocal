@@ -137,6 +137,7 @@ export default function UploadAudioView({ onNoteCreated, onOpenSettings }: Uploa
     chunksCompleted: number;
   } | null>(null);
   const progressCleanupRef = useRef<(() => void) | null>(null);
+  const mountedRef = useRef(false);
   const runIdRef = useRef(0);
   const activeRequestIdRef = useRef<string | null>(null);
   const [skippedNotice, setSkippedNotice] = useState<string | null>(null);
@@ -276,7 +277,9 @@ export default function UploadAudioView({ onNoteCreated, onOpenSettings }: Uploa
   const isSelfHosted = transcriptionMode === "self-hosted" && !useLocalWhisper;
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (progressRef.current) clearInterval(progressRef.current);
       progressCleanupRef.current?.();
     };
@@ -550,6 +553,26 @@ export default function UploadAudioView({ onNoteCreated, onOpenSettings }: Uploa
     setChunkProgress(null);
     setDiarizationWarning(false);
 
+    const fail = (message: string, code?: string) => {
+      if (
+        code &&
+        ["UPLOAD_CANCELLED", "AUDIO_OPERATION_CANCELLED", "TRANSCRIPTION_CANCELLED"].includes(code)
+      ) {
+        cancelTranscription();
+        return;
+      }
+      setError(message);
+      setState("error");
+      // The page may have been left meanwhile, and its error went with it.
+      if (!mountedRef.current) {
+        toast({
+          title: t("notes.upload.transcriptionFailed"),
+          description: `${currentFile.name}: ${message}`,
+          variant: "destructive",
+        });
+      }
+    };
+
     // Managed and local uploads go out in pieces, and a single piece reports
     // nothing until it is done, so the simulated bar covers it.
     const useChunkProgress = managedActive || uploadInPieces;
@@ -621,22 +644,24 @@ export default function UploadAudioView({ onNoteCreated, onOpenSettings }: Uploa
           segments: res.segments,
         });
         if (runId !== runIdRef.current) return;
-        if (noteRes.success && noteRes.note) {
-          noteSpaceIdRef.current = noteRes.note.space_id ?? null;
-          setNoteId(noteRes.note.id);
+        if (!noteRes.success || !noteRes.note) {
+          fail(noteRes.error || t("notes.upload.transcriptionFailed"), noteRes.code);
+          return;
         }
+        noteSpaceIdRef.current = noteRes.note.space_id ?? null;
+        setNoteId(noteRes.note.id);
         setState("complete");
       } else {
         setProgress(0);
         const errorKey = transcriptionErrorKey(res);
-        setError(
+        fail(
           errorKey
             ? t(`notes.upload.${errorKey}`)
             : res.messageKey
               ? describeProviderError({ ...res, message: res.error }, t).description
-              : res.error || t("notes.upload.transcriptionFailed")
+              : res.error || t("notes.upload.transcriptionFailed"),
+          res.code
         );
-        setState("error");
       }
     } catch (err) {
       if (runId !== runIdRef.current) return;
@@ -645,16 +670,14 @@ export default function UploadAudioView({ onNoteCreated, onOpenSettings }: Uploa
       progressCleanupRef.current = null;
       setProgress(0);
       const errorKey = transcriptionErrorKey(err);
-      if (errorKey) {
-        setError(t(`notes.upload.${errorKey}`));
-      } else {
-        setError(
-          err instanceof Error
+      fail(
+        errorKey
+          ? t(`notes.upload.${errorKey}`)
+          : err instanceof Error
             ? describeProviderError(err, t).description
-            : t("notes.upload.errorOccurred")
-        );
-      }
-      setState("error");
+            : t("notes.upload.errorOccurred"),
+        (err as { code?: string })?.code
+      );
     } finally {
       if (activeRequestIdRef.current === requestId) activeRequestIdRef.current = null;
     }

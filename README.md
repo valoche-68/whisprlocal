@@ -6,7 +6,7 @@
 
 > WhisprLocal is an independent derivative. It is **not affiliated with, endorsed by, or operated by OpenWhispr, Gizmo Labs, or OpenAI**. Whisper is a model originally released by OpenAI; using it does not imply any affiliation.
 
-WhisprLocal **0.5.5** integrates selected Linux and local-mode changes through **OpenWhispr 1.12.8**. See the [integration notes](docs/UPSTREAM.md) and source pin in [`upstream.json`](upstream.json).
+The development branch integrates selected Linux and local-mode changes through **OpenWhispr 1.12.8**. See the [integration notes](docs/UPSTREAM.md) and source pin in [`upstream.json`](upstream.json).
 
 ## What stays familiar
 
@@ -115,7 +115,7 @@ Updates are fetched exclusively from **`valoche-68/whisprlocal`**. WhisprLocal n
 - **Managed unpacked installation:** download the archive, verify SHA256, extract to a versioned staging folder and switch the `current` symlink after the application exits. The preceding version remains under `previous`.
 - **Debian:** download and verify the package, then request administrator authentication for installation.
 
-The hourly upstream monitor prepares a migration branch and draft pull request. Successful checks make it ready for human review; conflicts produce a blocking file report. **No automatic merge or public release.** [CircleCI](docs/CIRCLECI.md) runs the tests and builds the Linux packages on request. The maintainer verifies the draft on GitHub Releases before publication.
+The hourly upstream monitor prepares a migration branch and draft pull request. Successful checks make it ready for human review; conflicts produce a blocking file report. **No automatic merge or public release.** The manually launched release workflow builds Linux artifacts and creates a **draft release** for human publication. Build/test jobs do not receive publication credentials.
 
 ## Build and contribute
 

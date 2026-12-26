@@ -13,7 +13,6 @@ const UPSTREAM_MONITOR_IDENTITY = [
 
 const PROTECTED_PREFIXES = [
   ".github/workflows/",
-  ".circleci/",
   ".github/upstream-conflicts/",
   "src/local/",
   "scripts/whisprlocal/",

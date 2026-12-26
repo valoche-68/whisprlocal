@@ -2,16 +2,16 @@
 
 The repository retains OpenWhispr's history but is an independent regular GitHub repository. `upstream.json` pins the source version, tag and commit. WhisprLocal's own version belongs to `package.json` and follows a separate release sequence.
 
-## OpenWhispr 1.12.8 integration for WhisprLocal 0.5.5
+## OpenWhispr 1.12.8 integration on main
 
-WhisprLocal 0.5.5 tracks [OpenWhispr 1.12.8](https://github.com/OpenWhispr/openwhispr/releases/tag/v1.12.8) at `58b4c8a60e56e3e1340295bcd886e287a84ec62c`. The [automated attempt](https://github.com/valoche-68/whisprlocal/actions/runs/51645877833) stopped at 579 conflicting paths. The draft branch contains a conflict report. The reviewed port on main records the upstream commit as a parent so that the next patch starts from this boundary.
+The development branch tracks [OpenWhispr 1.12.8](https://github.com/OpenWhispr/openwhispr/releases/tag/v1.12.8) at `58b4c8a60e56e3e1340295bcd886e287a84ec62c`. The [automated attempt](https://github.com/valoche-68/whisprlocal/actions/runs/51645877833) stopped at 579 conflicting paths. The draft branch contains a conflict report. The reviewed port on main records the upstream commit as a parent so that the next patch starts from this boundary.
 
 - Dictation uses a shared Silero speech detector with separate audio streams, previews at natural pauses, longer Parakeet segments and more reliable cancellation. Whisper keeps the local five-second idle default.
 - Notes and meeting transcripts save before shutdown. A managed Linux update waits for the final save. Local imports offer a preview and check duplicates again on confirmation.
 - The snippet editor previews expansions. English spelling can follow the transcript or use a British or American preference. The assistant keeps general replies in its panel.
 - Setup adds an interface language selector, Ukrainian translations and better detection of Vulkan memory on AMD and Intel systems.
 
-The [commit register](upstream-audit-v1.12.8.md) covers all 115 changes reviewed, including deferred features. WhisprLocal 0.5.4 used the previous upstream boundary.
+The [commit register](upstream-audit-v1.12.8.md) covers all 115 changes reviewed, including deferred features. The stable WhisprLocal 0.5.4 packages still use the previous upstream boundary.
 
 ## WhisprLocal 0.5.4
 
@@ -57,7 +57,7 @@ A clean migration retains both histories, updates `upstream.json`, pushes `upstr
 
 Conflicts abort the merge, retain the current implementation and commit a report naming the affected files under `.github/upstream-conflicts/`. The PR remains a draft and Actions marks the migration as blocked. Resolve the migration manually, preserve downstream behavior and remove the blocking report before preparing a release. If a run pushed the branch but could not open a pull request, the next run opens a draft for manual review. The hourly run reports an existing PR without duplicating it or reopening a closed review. To retry, run **Review new OpenWhispr releases** manually on main. An existing branch must contain the official commit, a matching `upstream.json` and no blocking report to reach validation. The workflow reuses an open PR, or can prepare a fresh one if the prior review was closed. It never overwrites a migration branch.
 
-[CircleCI](CIRCLECI.md) builds the Linux packages on main. Review the draft, binary hashes and updater metadata before publishing on GitHub Releases.
+The manual release workflow builds Linux x86_64 `.deb`, AppImage and `.tar.gz` artifacts with SHA256SUMS. Run it on a migration branch to check packaging and the SQLite CPU baseline using a read-only runner. The main branch also uses a separate job to create a draft release from the completed artifacts after the conflict report has been removed. A person reviews and publishes the draft.
 
 GitHub must allow Actions to create pull requests for the monitor to open one. If organization policy prevents this, the workflow fails visibly and requires a repository administrator to adjust that setting.
 

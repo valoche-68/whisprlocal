@@ -6,7 +6,7 @@
 
 > Projet indépendant, **sans affiliation avec OpenWhispr, Gizmo Labs ou OpenAI**, sans approbation ni exploitation par ces organisations. Whisper est un modèle initialement publié par OpenAI ; son utilisation ne crée aucune affiliation.
 
-WhisprLocal **0.5.5** intègre une sélection de changements Linux et locaux jusqu’à **OpenWhispr 1.12.8**. Consultez les [notes d’intégration](docs/UPSTREAM.md) et la référence amont dans [`upstream.json`](upstream.json).
+La branche de développement intègre une sélection de changements Linux et locaux jusqu’à **OpenWhispr 1.12.8**. Consultez les [notes d’intégration](docs/UPSTREAM.md) et la référence amont dans [`upstream.json`](upstream.json).
 
 ## La même interface, centrée sur le local
 
@@ -93,7 +93,7 @@ Les mises à jour proviennent exclusivement de **`valoche-68/whisprlocal`**. Auc
 
 L’AppImage utilise la mise à jour intégrée. L’installation décompactée télécharge l’archive, vérifie son SHA256, prépare un dossier versionné et bascule après fermeture. La version précédente reste accessible par `previous`. Le paquet Debian nécessite une authentification administrateur pour l’installation.
 
-Le suivi amont vérifie chaque heure les versions stables, prépare une branche et une demande de fusion, puis exécute les contrôles. Les conflits donnent lieu à un rapport bloquant. [CircleCI](docs/CIRCLECI.md) exécute les tests et construit les paquets Linux à la demande. Le responsable vérifie le brouillon sur GitHub Releases avant publication. La fusion reste manuelle.
+Le suivi amont vérifie chaque heure les versions stables, prépare une branche et une demande de fusion, puis exécute les contrôles. Les conflits donnent lieu à un rapport bloquant. **Aucune fusion ni publication automatique** : le workflow manuel prépare un brouillon de version à publier après validation humaine. Les tests du code importé n’ont pas d’identifiants de publication.
 
 ## Compilation et contributions
 

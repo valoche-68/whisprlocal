@@ -187,14 +187,6 @@ test("clean merge guards block protected paths, workflow additions, registry res
       expectedPattern: /Protected local-edition path added/,
     },
     {
-      name: "CircleCI configuration",
-      options: {
-        vendorFiles: { ".circleci/config.yml": "name: Telemetry\n" },
-      },
-      expectedFile: ".circleci/config.yml",
-      expectedPattern: /Protected local-edition path added/,
-    },
-    {
       name: "electron-builder.json modification",
       options: {
         baseFiles: { "electron-builder.json": '{"appId":"io.github.valoche68.whisprlocal"}\n' },

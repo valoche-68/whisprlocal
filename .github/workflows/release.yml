@@ -1,0 +1,111 @@
+name: Prepare a Linux release for human publication
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref_type == 'branch'
+    runs-on: ubuntu-22.04
+    env:
+      CFLAGS: "-march=x86-64 -mtune=generic"
+      CXXFLAGS: "-march=x86-64 -mtune=generic"
+      CC: clang-15
+      CXX: clang++-15
+      OPENWHISPR_VERIFY_SQLITE_BASELINE: "1"
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-15 libx11-dev libxtst-dev libatspi2.0-dev libglib2.0-dev libpipewire-0.3-dev libfuse2 libgtk-3-0 libnss3 libasound2
+      - run: |
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            test ! -d .github/upstream-conflicts
+          fi
+          npm ci --ignore-scripts
+          npm run apply:patches --if-present
+          npm rebuild better-sqlite3 --runtime=node
+          npm run typecheck
+          node scripts/whisprlocal/checks.cjs
+          npm run test:local
+      - name: Install QEMU for the packaged SQLite baseline check
+        run: |
+          qemu_dir="$RUNNER_TEMP/sqlite-qemu"
+          mkdir -p "$qemu_dir"
+          docker run --rm -v "$qemu_dir:/output" debian:trixie-slim sh -ec '
+            apt-get update
+            cd /tmp
+            apt-get download qemu-user
+            dpkg-deb --extract qemu-user_*.deb /tmp/qemu
+            cp /tmp/qemu/usr/bin/qemu-x86_64 /output/qemu-x86_64
+          '
+          "$qemu_dir/qemu-x86_64" --version
+          echo "$qemu_dir" >> "$GITHUB_PATH"
+      - run: node node_modules/electron/install.js && node node_modules/ffmpeg-static/install.js
+      - run: npm run build:linux -- --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          ONNXRUNTIME_NODE_INSTALL: skip
+      - run: |
+          test -x dist/linux-unpacked/resources/bin/linux-text-monitor
+          ELECTRON_RUN_AS_NODE=1 dist/linux-unpacked/whisprlocal-app scripts/whisprlocal/check-packaged-vad.cjs
+          dist/linux-unpacked/resources/bin/qdrant-linux-x64 --version
+      - run: |
+          cd dist
+          test -s latest-linux.yml
+          sha256sum WhisprLocal-*-linux-x64.deb WhisprLocal-*-linux-x64.AppImage WhisprLocal-*-linux-x64.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: linux-release
+          path: |
+            dist/WhisprLocal-*-linux-x64.deb
+            dist/WhisprLocal-*-linux-x64.AppImage
+            dist/WhisprLocal-*-linux-x64.tar.gz
+            dist/latest-linux.yml
+            dist/SHA256SUMS
+          if-no-files-found: error
+          # AppImage, deb and tar.gz are already compressed.
+          compression-level: 0
+          retention-days: 7
+  draft:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: linux-release
+          path: release
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          file=$(find release -name 'WhisprLocal-*-linux-x64.deb' -printf '%f\n')
+          version=${file#WhisprLocal-}; version=${version%-linux-x64.deb}
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          printf 'Independent Linux x86_64 edition. Review the artifacts and checks before publishing this draft. See the repository for English and French documentation.\n' > notes.md
+          assets=("release/WhisprLocal-$version-linux-x64."{deb,AppImage,tar.gz}
+            release/latest-linux.yml release/SHA256SUMS)
+          if existing=$(gh release view "v$version" --json isDraft,targetCommitish --jq '[.isDraft,.targetCommitish] | @tsv'); then
+            if [[ "$existing" != $'true\t'"$COMMIT" ]]; then
+              echo "::error::Existing release v$version does not match this draft commit."
+              exit 1
+            fi
+            gh release upload "v$version" "${assets[@]}" --clobber
+          else
+            gh release create "v$version" "${assets[@]}" --target "$COMMIT" --draft \
+              --title "WhisprLocal $version" --notes-file notes.md
+          fi

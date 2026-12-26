@@ -1,0 +1,108 @@
+version: 2.1
+
+parameters:
+  delivery:
+    type: enum
+    enum: [checks, packages, github]
+    default: checks
+
+executors:
+  jammy:
+    docker:
+      - image: cimg/base:current-22.04
+    resource_class: large
+    environment:
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+      CC: clang-15
+      CXX: clang++-15
+      CFLAGS: -march=x86-64 -mtune=generic
+      CXXFLAGS: -march=x86-64 -mtune=generic
+      NODE_OPTIONS: --max-old-space-size=5120
+
+commands:
+  install-node:
+    steps:
+      - run:
+          name: Install Node 24
+          command: |
+            set -euo pipefail
+            cd "$(mktemp -d)"
+            curl -fsSL --retry 3 https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz -o node.tar.xz
+            echo 'e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17  node.tar.xz' | sha256sum -c -
+            sudo tar -xJf node.tar.xz -C /usr/local --strip-components=1
+            node --version
+
+jobs:
+  checks:
+    executor: jammy
+    steps:
+      - checkout
+      - install-node
+      - run:
+          name: Prepare Ubuntu 22.04 and Node dependencies
+          command: |
+            sudo apt-get update -o Acquire::Retries=3
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              build-essential pkg-config python3 python3-gi python3-yaml clang-15 \
+              libx11-dev libxtst-dev libatspi2.0-dev libglib2.0-dev libpipewire-0.3-dev \
+              pipewire-bin libpipewire-0.3-modules libfuse2 libgtk-3-0 libnss3 libasound2 libgbm1
+            npm ci --ignore-scripts --no-audit
+            npm run apply:patches --if-present
+            npm rebuild better-sqlite3 --runtime=node
+      - run:
+          name: Check types, renderer and local edition
+          command: |
+            test ! -d .github/upstream-conflicts
+            npm run typecheck
+            npm run build:renderer
+            node scripts/whisprlocal/checks.cjs
+            npm run test:local
+      - when:
+          condition:
+            and:
+              - equal: [main, << pipeline.git.branch >>]
+              - not: {equal: [checks, << pipeline.parameters.delivery >>]}
+          steps:
+            - run:
+                name: Build Linux x64 and verify packaged SQLite, Silero and Qdrant
+                command: bash scripts/whisprlocal/circle-linux.sh
+                no_output_timeout: 20m
+            - when:
+                condition: {equal: [packages, << pipeline.parameters.delivery >>]}
+                steps:
+                  - store_artifacts:
+                      path: release
+                      destination: release
+            - when:
+                condition: {equal: [github, << pipeline.parameters.delivery >>]}
+                steps:
+                  - persist_to_workspace:
+                      root: .
+                      paths: [release]
+
+  draft:
+    executor: jammy
+    steps:
+      - checkout
+      - install-node
+      - attach_workspace:
+          at: .
+      - run:
+          name: Verify the five files and create the GitHub release draft
+          command: |
+            set -euo pipefail
+            tools="$(mktemp -d)"
+            curl -fsSL --retry 3 https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_amd64.tar.gz -o "$tools/gh.tar.gz"
+            echo "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e  $tools/gh.tar.gz" | sha256sum -c -
+            tar xzf "$tools/gh.tar.gz" -C "$tools" --strip-components=2 gh_2.108.0_linux_amd64/bin/gh
+            PATH="$tools:$PATH" bash scripts/whisprlocal/circle-draft.sh release "$CIRCLE_SHA1"
+
+workflows:
+  linux:
+    jobs:
+      - checks
+      - draft:
+          requires: [checks]
+          context: whisprlocal-release
+          filters: pipeline.git.branch == "main" and pipeline.parameters.delivery == "github"

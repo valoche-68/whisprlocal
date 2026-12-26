@@ -1,6 +1,6 @@
 {
   "name": "whisprlocal",
-  "version": "0.5.4",
+  "version": "0.5.5",
   "description": "Independent Linux dictation with local and self-hosted models",
   "main": "main.js",
   "private": true,

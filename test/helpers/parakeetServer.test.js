@@ -58,6 +58,8 @@ function isAbortError(err) {
 
 function managerWith(fake) {
   const manager = new ParakeetServerManager();
+  // The fake server never reads weights. Avoid triggering real cache migration.
+  manager.getModelsDir = () => __dirname;
   manager.isModelDownloaded = () => true;
   manager.wsServer = Object.assign(fake, {
     activeTranscriptions: new Set(),

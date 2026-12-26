@@ -12,6 +12,7 @@
 //    on distros that restrict unprivileged user namespaces).
 // 3. Fails the build if required binaries (ffmpeg-static, ps-list vendor exe,
 //    onnx worker script) are missing from app.asar.unpacked/.
+// 4. Rejects Linux packages containing user Whisper or GGUF models.
 
 const fs = require("fs");
 const path = require("path");
@@ -342,6 +343,28 @@ function verifyLinuxOnnxRuntime(unpackedModulesDir, archName) {
   }
 }
 
+function verifyLinuxModelFiles(appOutDir) {
+  const asar = require("@electron/asar");
+  // Silero detects speech. Only its bundled location is exempt from the ggml check.
+  const vad = path.join(appOutDir, "resources", "bin", "whisper-vad", "ggml-silero-v5.1.2.bin");
+  function check(relativePath) {
+    if (/^ggml-.*\.bin$|\.gguf$/i.test(path.basename(relativePath))) {
+      throw new Error(`afterPack: user model must not ship in Linux package: ${relativePath}`);
+    }
+  }
+
+  for (const file of collectFiles(appOutDir)) {
+    if (file === vad) continue;
+    const relativePath = path.relative(appOutDir, file);
+    check(relativePath);
+    if (/\.asar$/i.test(file)) {
+      // Read the current archive's index without extracting or loading its payload.
+      asar.uncache(file);
+      for (const entry of asar.listPackage(file)) check(path.join(relativePath, entry));
+    }
+  }
+}
+
 function verifyUnpackedBinaries(context) {
   const unpackedDir = path.join(resolveResourcesDir(context), "app.asar.unpacked");
   const unpackedModulesDir = path.join(unpackedDir, "node_modules");
@@ -387,6 +410,7 @@ function verifyUnpackedBinaries(context) {
     const binDir = path.join(resolveResourcesDir(context), "bin");
     verifyLinuxNativeHelpers(binDir, Arch[context.arch]);
     verifyLinuxOnnxRuntime(unpackedModulesDir, Arch[context.arch]);
+    verifyLinuxModelFiles(context.appOutDir);
   }
 
   console.log("  afterPack: verified unpacked bundled binaries");
@@ -411,3 +435,4 @@ exports.verifyWindowsOnnxRuntimePrivatized = verifyWindowsOnnxRuntimePrivatized;
 exports.verifyWindowsKeyListener = verifyWindowsKeyListener;
 exports.verifyLinuxNativeHelpers = verifyLinuxNativeHelpers;
 exports.verifyLinuxOnnxRuntime = verifyLinuxOnnxRuntime;
+exports.verifyLinuxModelFiles = verifyLinuxModelFiles;

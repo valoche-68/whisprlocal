@@ -6,7 +6,11 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
 const ROOT = path.resolve(__dirname, "..", "..");
-const { verifyLinuxNativeHelpers, verifyLinuxOnnxRuntime } = require("../../scripts/afterPack");
+const {
+  verifyLinuxModelFiles,
+  verifyLinuxNativeHelpers,
+  verifyLinuxOnnxRuntime,
+} = require("../../scripts/afterPack");
 const fastPasteBuild = require("../../scripts/build-linux-fast-paste");
 const systemAudioBuild = require("../../scripts/build-linux-system-audio");
 const textMonitorBuild = require("../../scripts/build-linux-text-monitor");
@@ -162,4 +166,48 @@ test("Linux packaging requires both non-empty ONNX runtime files for the target 
   writeExecutable(path.join(dir, "libonnxruntime.so.1"), "elf");
   assert.doesNotThrow(check);
   assert.throws(() => verifyLinuxOnnxRuntime(modules, "arm64"), /arm64/);
+});
+
+test("Linux packaging allows bundled speech components but rejects loose user models", (t) => {
+  const app = makeTempDir(t, "afterpack-models-");
+  const bin = path.join(app, "resources", "bin");
+  for (const component of [
+    "whisper-vad/ggml-silero-v5.1.2.bin",
+    "all-MiniLM-L6-v2/model.onnx",
+    "diarization-models/segmentation.onnx",
+    "whisper-server-linux-x64",
+    "llama-server-linux-x64",
+  ]) {
+    writeExecutable(path.join(bin, component), "component");
+  }
+  assert.doesNotThrow(() => verifyLinuxModelFiles(app));
+  for (const name of [
+    "resources/bin/whisper-vad/ggml-large-v3-turbo.bin",
+    "resources/app.asar.unpacked/models/chat.GGUF",
+    "resources/models/ggml-silero-v5.1.2.bin",
+    "model.gguf",
+  ]) {
+    const file = path.join(app, name);
+    writeExecutable(file, "weights");
+    assert.throws(() => verifyLinuxModelFiles(app), /user model must not ship/);
+    fs.unlinkSync(file);
+  }
+});
+
+test("Linux packaging inspects the actual ASAR index for Whisper and GGUF weights", async (t) => {
+  const { createPackage } = require("@electron/asar");
+  const root = makeTempDir(t, "afterpack-asar-");
+  const app = path.join(root, "linux-unpacked");
+  const archive = path.join(app, "resources", "app.asar");
+  const source = path.join(root, "source");
+  writeExecutable(path.join(source, "src/models/catalog.json"), '{"name":"example.gguf"}');
+  await createPackage(source, archive);
+  assert.doesNotThrow(() => verifyLinuxModelFiles(app));
+  for (const name of ["ggml-base.en.bin", "chat-q4.gguf"]) {
+    const file = path.join(source, "src/models", name);
+    writeExecutable(file, "weights");
+    await createPackage(source, archive);
+    assert.throws(() => verifyLinuxModelFiles(app), /user model must not ship.*app\.asar/);
+    fs.unlinkSync(file);
+  }
 });

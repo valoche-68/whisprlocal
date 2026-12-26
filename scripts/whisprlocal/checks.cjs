@@ -167,25 +167,23 @@ files.push(
   "test/stores/meetingRecordingStoreUnloadFlush.test.js",
   "test/utils/splitAtSentenceEnds.test.js"
 );
-const os = require("node:os");
-const path = require("node:path");
-const cache = fs.mkdtempSync(path.join(os.tmpdir(), "whisprlocal-tests-"));
-const result = spawnSync(process.execPath, ["--import", "tsx", "--test", ...files], {
-  stdio: "inherit",
-  env: {
-    ...process.env,
-    REQUIRE_DB_TESTS: "1",
-    LANG: "C.UTF-8",
-    LC_ALL: "C.UTF-8",
-    XDG_CACHE_HOME: cache,
-    DESKTOP_SESSION: "",
-    XDG_SESSION_DESKTOP: "",
-    KDE_FULL_SESSION: "",
-    KDE_SESSION_VERSION: "",
-    XDG_SESSION_TYPE: "x11",
-    WAYLAND_DISPLAY: "",
-    XDG_CURRENT_DESKTOP: "",
-  },
-});
-fs.rmSync(cache, { recursive: true, force: true });
+const { withTestHome } = require("./test-home.cjs");
+const result = withTestHome((env) =>
+  spawnSync(process.execPath, ["--import", "tsx", "--test", ...files], {
+    stdio: "inherit",
+    env: {
+      ...env,
+      REQUIRE_DB_TESTS: "1",
+      LANG: "C.UTF-8",
+      LC_ALL: "C.UTF-8",
+      DESKTOP_SESSION: "",
+      XDG_SESSION_DESKTOP: "",
+      KDE_FULL_SESSION: "",
+      KDE_SESSION_VERSION: "",
+      XDG_SESSION_TYPE: "x11",
+      WAYLAND_DISPLAY: "",
+      XDG_CURRENT_DESKTOP: "",
+    },
+  })
+);
 process.exitCode = result.status ?? 1;
